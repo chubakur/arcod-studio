@@ -22,6 +22,7 @@ The compiler is found at `../arcod/bin/arcod.mjs`, through `ARCOD_BIN`, or on
 ```bash
 node bin/arcod-graph.mjs ../arcod/examples/nightly --svg nightly.svg   # static picture
 node bin/arcod-graph.mjs ../arcod/examples/nightly --out graph.json    # data for another tool
+node bin/arcod-graph.mjs ../arcod/examples/nightly --env prod          # one environment only
 ```
 
 In the viewer: drag to pan, wheel to zoom, `f` to fit, `/` to filter, `Esc` to
@@ -46,6 +47,16 @@ Edges are `uses`, `bind`, `effect`, `runs`, `seq`, `calls`, `compensate`,
 `needs`, `ui-uses` and `type` (dotted). Back edges — a compensation, a step
 calling an earlier op — are routed under the boxes on purpose: in arcod an edge
 is a dependency, not a data flow, so a backwards arrow must look backwards.
+
+## Environments
+
+A module declares `dev`, `prod`, maybe `test`, and every one of them binds the
+same capabilities to its own providers. All three at once is correct data and a
+useless picture, so the header has an env selector: picking `prod` asks the
+server for `/graph.json?env=prod`, which reprojects and relayouts the AST with
+only that environment's providers. It is a rebuild, not a hide — a hidden node
+must not leave a hole where a provider used to be. `?env=prod` in the URL makes
+the view shareable; `--env prod` does the same for the one-shot export.
 
 ## Layout: swimlanes, not a force graph
 

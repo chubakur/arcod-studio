@@ -6,7 +6,7 @@
 import { spawnSync } from 'node:child_process';
 import { createServer } from 'node:http';
 import { existsSync, readFileSync, writeFileSync, statSync } from 'node:fs';
-import { dirname, extname, join, resolve, sep } from 'node:path';
+import { dirname, extname, isAbsolute, join, resolve, sep } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { buildGraph } from '../src/graph.mjs';
 import { layoutGraph } from '../src/layout.mjs';
@@ -21,6 +21,7 @@ Options
   --out <file>      write the graph JSON (default: graph.json)
   --svg <file>      write a standalone SVG of the same layout
   --serve [port]    serve the viewer on http://localhost:<port> (default 8177)
+  --env <name>      project one environment's providers (default: all)
   --stdout          print the graph JSON instead of writing it
   --check           pass --check to the compiler (default: on)
 
@@ -29,7 +30,7 @@ ARCOD_BIN, or on PATH.
 `;
 
 const argv = process.argv.slice(2);
-const flags = { out: 'graph.json', svg: null, serve: null, stdout: false, check: true };
+const flags = { out: 'graph.json', svg: null, serve: null, stdout: false, check: true, env: 'all' };
 let spec = null;
 
 for (let i = 0; i < argv.length; i += 1) {
@@ -55,6 +56,10 @@ for (let i = 0; i < argv.length; i += 1) {
     }
   } else if (arg.startsWith('--serve=')) {
     flags.serve = Number(arg.slice(8)) || 8177;
+  } else if (arg === '--env') {
+    flags.env = argv[++i];
+  } else if (arg.startsWith('--env=')) {
+    flags.env = arg.slice(6);
   } else if (arg === '--stdout') {
     flags.stdout = true;
   } else if (arg === '--no-check') {
@@ -117,59 +122,96 @@ try {
   fail('compiler output is not JSON: ' + error.message);
 }
 
-const graph = buildGraph(ast, { types: true });
-const layout = layoutGraph(graph);
+// `ast.file` is whatever the compiler wrote: sometimes absolute, sometimes
+// relative to the spec directory. Resolve it once so the source pane and the
+// header never point at a path that does not exist.
+const specPath = (() => {
+  const file = ast.file ?? '';
+  if (file && isAbsolute(file) && existsSync(file)) return file;
+  if (file) {
+    const inside = join(resolve(spec), file);
+    if (existsSync(inside)) return inside;
+    const beside = join(dirname(resolve(spec)), file);
+    if (existsSync(beside)) return beside;
+  }
+  return resolve(spec);
+})();
+
+const environments = (ast.environments ?? []).map((env) => env.name);
+if (flags.env !== 'all' && !environments.includes(flags.env)) {
+  fail(
+    'no environment "' +
+      flags.env +
+      '" in this module' +
+      (environments.length ? ' (have: ' + environments.join(', ') + ')' : ' (the module declares none)'),
+  );
+}
+
 const fileText = (() => {
   try {
-    return readFileSync(ast.file, 'utf8');
+    return readFileSync(specPath, 'utf8');
   } catch {
-    try {
-      return readFileSync(resolve(spec, 'main.arc'), 'utf8');
-    } catch {
-      return '';
-    }
+    return '';
   }
 })();
 
-const payload = {
-  generatedAt: new Date().toISOString(),
-  spec: resolve(ast.file ?? spec),
-  module: graph.module,
-  nodes: graph.nodes,
-  edges: graph.edges,
-  groups: graph.groups,
-  diagnostics: graph.diagnostics,
-  layout: {
-    width: layout.width,
-    height: layout.height,
-    nodes: layout.nodes.map((n) => ({ id: n.id, x: n.x, y: n.y, w: n.w, h: n.h })),
-    groups: layout.groups,
-  },
-  files: [{ path: resolve(ast.file ?? spec), text: fileText }],
+// The same projection and layout serve the one-shot export and every request of
+// --serve, so the picture cannot differ between the two.
+function makePayload(env) {
+  const graph = buildGraph(ast, { types: true, env: env === 'all' ? undefined : env });
+  const layout = layoutGraph(graph);
+  return {
+    generatedAt: new Date().toISOString(),
+    spec: specPath,
+    env,
+    environments,
+    module: graph.module,
+    nodes: graph.nodes,
+    edges: graph.edges,
+    groups: graph.groups,
+    diagnostics: graph.diagnostics,
+    layout: {
+      width: layout.width,
+      height: layout.height,
+      nodes: layout.nodes.map((n) => ({ id: n.id, x: n.x, y: n.y, w: n.w, h: n.h })),
+      groups: layout.groups,
+    },
+    files: [{ path: specPath, text: fileText }],
+  };
+}
+
+const cache = new Map();
+const payloadFor = (env) => {
+  if (!cache.has(env)) cache.set(env, makePayload(env));
+  return cache.get(env);
 };
+
+const payload = payloadFor(flags.env);
 
 if (flags.stdout) {
   process.stdout.write(JSON.stringify(payload, null, 2));
 } else {
   const outPath = resolve(flags.out);
   writeFileSync(outPath, JSON.stringify(payload, null, 2));
-  const counts = countBy(graph.nodes, 'kind');
-  console.error(
-    `arcod-graph: ${graph.module.name} · ${graph.nodes.length} nodes · ${graph.edges.length} edges · ${graph.diagnostics.length} diagnostics -> ${outPath}`,
-  );
-  void counts;
+  console.error('arcod-graph: ' + graphLabel(payload) + ' -> ' + outPath);
 }
 
 if (flags.svg) {
-  const svg = renderSvg(graph, layout, { background: '#0f1117' });
+  const graph = buildGraph(ast, { types: true, env: flags.env === 'all' ? undefined : flags.env });
+  const svg = renderSvg(graph, layoutGraph(graph), { background: '#0f1117' });
   writeFileSync(resolve(flags.svg), svg);
   console.error('arcod-graph: svg -> ' + resolve(flags.svg));
 }
 
-function countBy(items, key) {
-  const out = {};
-  for (const item of items) out[item[key]] = (out[item[key]] ?? 0) + 1;
-  return out;
+function graphLabel(current) {
+  const parts = [
+    current.module.name,
+    current.env === 'all' ? null : 'env ' + current.env,
+    current.nodes.length + ' nodes',
+    current.edges.length + ' edges',
+    current.diagnostics.length + ' diagnostics',
+  ].filter(Boolean);
+  return parts.join(' · ');
 }
 
 // --------------------------------------------------------------------- serving
@@ -186,8 +228,17 @@ if (flags.serve) {
   const server = createServer((req, res) => {
     const url = new URL(req.url ?? '/', 'http://localhost');
     if (url.pathname === '/graph.json') {
-      res.writeHead(200, { 'content-type': 'application/json; charset=utf-8' });
-      res.end(JSON.stringify(payload));
+      // Switching environment is a rebuild of the same AST, not a client-side
+      // hide: positions move with the node set, and a hidden provider must not
+      // leave a hole where it used to be.
+      const env = url.searchParams.get('env') ?? flags.env;
+      if (env !== 'all' && !environments.includes(env)) {
+        res.writeHead(400, { 'content-type': 'application/json; charset=utf-8' });
+        res.end(JSON.stringify({ error: 'unknown environment: ' + env, environments }));
+        return;
+      }
+      res.writeHead(200, { 'content-type': 'application/json; charset=utf-8', 'cache-control': 'no-store' });
+      res.end(JSON.stringify(payloadFor(env)));
       return;
     }
     const rel = url.pathname === '/' ? 'web/index.html' : url.pathname.replace(/^\/+/, '');
@@ -204,6 +255,6 @@ if (flags.serve) {
     res.end(readFileSync(file));
   });
   server.listen(port, '127.0.0.1', () => {
-    console.log('arcod-studio: http://127.0.0.1:' + port + '/');
+    console.log('arcod-studio: http://127.0.0.1:' + port + '/ · ' + graphLabel(payload));
   });
 }

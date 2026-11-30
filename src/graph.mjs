@@ -14,6 +14,9 @@ const KIND_RANK = {
 
 export function buildGraph(ast, opts = {}) {
   const includeTypes = opts.types !== false;
+  // One environment at a time, or all of them: three `redis` providers for
+  // dev/prod/test are correct data and a terrible picture.
+  const envFilter = opts.env ?? null;
   const nodes = new Map();
   const edges = new Map();
   const groups = new Map();
@@ -296,6 +299,7 @@ export function buildGraph(ast, opts = {}) {
 
   // ---------------------------------------------------- environments/providers
   for (const env of ast.environments ?? []) {
+    if (envFilter && env.name !== envFilter) continue;
     for (const bind of env.binds ?? []) {
       const providerId = `prov:${env.name}:${bind.provider}`;
       const args = Object.entries(bind.args ?? {})
@@ -307,6 +311,7 @@ export function buildGraph(ast, opts = {}) {
         label: bind.provider,
         sub: [env.name, args].filter(Boolean).join(' · '),
         loc: bind.loc,
+        env: env.name,
         details: { env: env.name, provider: bind.provider, alias: bind.alias, guarantees: bind.guarantees ?? [] },
       });
       // The bind is by alias: resolve it through every service that declared it.
@@ -322,6 +327,7 @@ export function buildGraph(ast, opts = {}) {
         label: env.deploy.provider,
         sub: `${env.name} · deploy`,
         loc: env.deploy.loc,
+        env: env.name,
         details: { env: env.name, deploy: env.deploy.provider },
       });
     }

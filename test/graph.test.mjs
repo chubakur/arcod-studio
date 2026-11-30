@@ -154,3 +154,28 @@ test('a diagnostic lands on the smallest node containing its line', () => {
   assert.equal(node.diagnostics?.length, 1);
   assert.equal(graph.diagnostics[0].node, 'op:Shop.place');
 });
+
+test('one environment at a time drops the other providers and their binds', () => {
+  const ast = fixture();
+  ast.environments.push({
+    kind: 'environment',
+    name: 'prod',
+    binds: [{ kind: 'bind', alias: 'store', provider: 'postgres', args: {}, guarantees: [], loc: loc(50) }],
+    deploy: null,
+    loc: loc(49),
+  });
+
+  const all = buildGraph(ast, { types: false });
+  assert.equal(all.nodes.filter((n) => n.kind === 'provider').length, 2);
+  assert.equal(all.edges.filter((e) => e.kind === 'bind').length, 2);
+
+  const dev = buildGraph(ast, { types: false, env: 'dev' });
+  const providers = dev.nodes.filter((n) => n.kind === 'provider');
+  assert.equal(providers.length, 1);
+  assert.equal(providers[0].label, 'redis');
+  assert.equal(providers[0].env, 'dev');
+  assert.equal(dev.edges.filter((e) => e.kind === 'bind').length, 1);
+
+  const prod = buildGraph(ast, { types: false, env: 'prod' });
+  assert.deepEqual(prod.nodes.filter((n) => n.kind === 'provider').map((n) => n.label), ['postgres']);
+});

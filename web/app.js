@@ -22,18 +22,69 @@ const $ = (sel) => document.querySelector(sel);
 init();
 
 async function init() {
+  let data;
   try {
-    const res = await fetch('/graph.json', { cache: 'no-store' });
-    if (!res.ok) throw new Error('HTTP ' + res.status);
-    state.data = await res.json();
+    // ?env=prod makes a link shareable; the value is validated by the server.
+    const wanted = new URLSearchParams(location.search).get('env') ?? '';
+    data = await loadGraph(wanted);
   } catch (error) {
     banner('Cannot load /graph.json — start the viewer with "arcod-graph <spec> --serve". (' + error.message + ')');
     return;
   }
+  state.data = data;
+  fillEnvironments(data);
+  applyPayload(data);
+  wire();
+  fit();
 
-  const data = state.data;
+  const hash = new URLSearchParams(location.hash.slice(1));
+  const node = hash.get('n');
+  if (node && state.nodeEls.has(node)) select(node);
+}
+
+async function loadGraph(env) {
+  const url = env && env !== 'all' ? '/graph.json?env=' + encodeURIComponent(env) : '/graph.json';
+  const res = await fetch(url, { cache: 'no-store' });
+  if (!res.ok) {
+    let detail = 'HTTP ' + res.status;
+    try {
+      const body = await res.json();
+      if (body && body.error) detail = body.error;
+    } catch {
+      /* not JSON, keep the status */
+    }
+    throw new Error(detail);
+  }
+  return res.json();
+}
+
+function fillEnvironments(data) {
+  const select = $('#env');
+  const envs = data.environments ?? [];
+  select.innerHTML = '';
+  if (envs.length === 0) {
+    select.parentElement.style.display = 'none';
+    return;
+  }
+  select.parentElement.style.display = '';
+  const all = document.createElement('option');
+  all.value = 'all';
+  all.textContent = 'all';
+  select.appendChild(all);
+  for (const name of envs) {
+    const option = document.createElement('option');
+    option.value = name;
+    option.textContent = name;
+    select.appendChild(option);
+  }
+  select.value = data.env ?? 'all';
+}
+
+function applyPayload(data) {
+  state.data = data;
   $('#module').textContent = data.module.name + (data.module.version ? ' ' + data.module.version : '');
-  $('#spec').textContent = shortPath(data.spec) + (data.module.meta?.owner ? ' · ' + data.module.meta.owner : '');
+  const where = shortPath(data.spec) + (data.module.meta && data.module.meta.owner ? ' · ' + data.module.meta.owner : '');
+  $('#spec').textContent = where;
   $('#counts').innerHTML =
     '<span><b>' + data.nodes.length + '</b> nodes</span>' +
     '<span><b>' + data.edges.length + '</b> edges</span>' +
@@ -52,17 +103,21 @@ async function init() {
   $('#types').classList.toggle('on', state.showTypes);
   legend();
   paint();
-  wire();
-  fit();
 
   if (data.diagnostics.length > 0) {
     const first = data.diagnostics[0];
-    banner(data.diagnostics.length + ' diagnostic' + (data.diagnostics.length === 1 ? '' : 's') + ' — ' + first.code + ': ' + first.message);
+    banner(
+      data.diagnostics.length +
+        ' diagnostic' +
+        (data.diagnostics.length === 1 ? '' : 's') +
+        ' — ' +
+        first.code +
+        ': ' +
+        first.message,
+    );
+  } else if ($('#banner')) {
+    $('#banner').classList.remove('show');
   }
-
-  const hash = new URLSearchParams(location.hash.slice(1));
-  const node = hash.get('n');
-  if (node && state.nodeEls.has(node)) select(node);
 }
 
 function mergeLayout(data) {
@@ -187,6 +242,26 @@ function wire() {
     const node = event.target.closest ? event.target.closest('[data-node]') : null;
     if (node) select(node.getAttribute('data-node'));
     else clearSelection();
+  });
+
+  // Switching environment rebuilds on the server: the node set changes, so the
+  // layout must be recomputed instead of hiding nodes out of a fixed picture.
+  $('#env').addEventListener('change', async (event) => {
+    const select = event.target;
+    const value = select.value;
+    select.disabled = true;
+    try {
+      const data = await loadGraph(value);
+      state.selected = null;
+      applyPayload(data);
+      fit();
+      const query = value === 'all' ? '' : '?env=' + encodeURIComponent(value);
+      history.replaceState(null, '', location.pathname + query + location.hash);
+    } catch (error) {
+      banner('Cannot load env "' + value + '": ' + error.message);
+    } finally {
+      select.disabled = false;
+    }
   });
 
   $('#fit').addEventListener('click', fit);
