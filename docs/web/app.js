@@ -2,11 +2,11 @@
 // Nothing here writes to the spec: the canvas is rebuilt from the compiler's AST
 // on every run, so the text stays the only source of truth.
 
-import { renderSvg, colorFor, edgeColor, kindLabel } from '../src/svg.mjs';
-import { layoutGraph } from '../src/layout.mjs';
-import { neighbourhood } from '../src/graph.mjs';
-import { createBackend } from './backend.js';
-import { buildHash, decodeSpec, encodeSpec, readHash } from './share.js';
+import { renderSvg, colorFor, edgeColor, kindLabel } from '../src/svg.mjs?v=1f4b02e2';
+import { layoutGraph } from '../src/layout.mjs?v=1f4b02e2';
+import { neighbourhood } from '../src/graph.mjs?v=1f4b02e2';
+import { createBackend } from './backend.js?v=1f4b02e2';
+import { buildHash, decodeSpec, encodeSpec, readHash } from './share.js?v=1f4b02e2';
 
 const state = {
   data: null,
@@ -30,6 +30,9 @@ const state = {
 window.__studio = state;
 
 const $ = (sel) => document.querySelector(sel);
+
+// Kinds that only exist in the reference layer.
+const RAILED = new Set(['capability', 'provider', 'type']);
 
 init();
 
@@ -164,6 +167,7 @@ function paint() {
   wireFocus();
   if (state.selected && state.nodeEls.has(state.selected)) state.nodeEls.get(state.selected).classList.add('selected');
   else if (state.selected) state.selected = null;
+  applyFocus();
 }
 
 // ------------------------------------------------------------------ viewport
@@ -295,23 +299,6 @@ function wire() {
   // The reference layer is a rebuild, like env: capabilities and types take
   // columns of their own, so hiding them has to move the lanes, not punch holes.
   $('#refs').addEventListener('click', () => toggleRefs());
-
-  async function toggleRefs() {
-    const next = !state.refs;
-    const button = $('#refs');
-    button.disabled = true;
-    try {
-      const data = await loadGraph(state.env, next);
-      state.refs = next;
-      applyPayload(data);
-      fit();
-      syncQuery();
-    } catch (error) {
-      banner('Cannot switch the reference layer: ' + error.message);
-    } finally {
-      button.disabled = false;
-    }
-  }
 
   const q = $('#q');
   q.addEventListener('input', () => {
@@ -525,7 +512,7 @@ function wireFocus() {
     const nodeEl = event.target.closest('[data-node]');
     if (nodeEl) {
       state.hovered = { kind: 'node', id: nodeEl.getAttribute('data-node') };
-      return applyFocus(state.hovered);
+      return applyFocus();
     }
     const edgeEl = event.target.closest('.edge');
     if (edgeEl) {
@@ -538,11 +525,11 @@ function wireFocus() {
       return applyFocus(state.hovered);
     }
     state.hovered = null;
-    applyFocus(null);
+    applyFocus();
   });
   state.svg.addEventListener('mouseleave', () => {
     state.hovered = null;
-    applyFocus(null);
+    applyFocus();
   });
 }
 
@@ -579,7 +566,10 @@ function legend() {
   box.innerHTML = kinds
     .map((kind) => {
       const color = colorFor({ kind });
-      const off = state.hide.has(kind);
+      // With the reference layer off, a capability is not drawn either: the
+      // legend says so, and clicking it is how you ask for the layer back.
+      const railed = RAILED.has(kind) && !state.refs;
+      const off = state.hide.has(kind) || railed;
       const count = state.graph.nodes.filter((n) => n.kind === kind).length;
       return (
         '<button class="item' +
@@ -597,12 +587,32 @@ function legend() {
 }
 
 function toggleKind(kind) {
+  // Asking for a capability while the reference layer is off means asking for
+  // the layer, not for a hidden column nobody can see.
+  if (RAILED.has(kind) && !state.refs && !state.hide.has(kind)) return toggleRefs();
   if (state.hide.has(kind)) state.hide.delete(kind);
   else state.hide.add(kind);
   if (state.hide.has(kind) && state.selected && state.graph.nodes.find((n) => n.id === state.selected)?.kind === kind) {
     clearSelection();
   }
   relayout();
+}
+
+async function toggleRefs() {
+  const next = !state.refs;
+  const button = $('#refs');
+  button.disabled = true;
+  try {
+    const data = await loadGraph(state.env, next);
+    state.refs = next;
+    applyPayload(data);
+    fit();
+    syncQuery();
+  } catch (error) {
+    banner('Cannot switch the reference layer: ' + error.message);
+  } finally {
+    button.disabled = false;
+  }
 }
 
 // Everything that changes what is drawn goes through here, so the picture, the
@@ -613,7 +623,7 @@ function relayout() {
   paint();
   repaintCounts();
   state.hovered = null;
-  applyFocus(null);
+  applyFocus();
   if (state.selected && !state.nodeEls.has(state.selected)) clearSelection({ hash: false });
   syncQuery();
 }

@@ -1,4 +1,4 @@
-import { LexError, lex, locOf } from './lexer.js';
+import { LexError, lex, locOf } from './lexer.js?v=1f4b02e2';
 export class ParseError extends Error {
     loc;
     constructor(message, loc) {

@@ -4,7 +4,7 @@
 // browser, which is the whole point of putting it on Pages.
 
 import { createHash } from 'node:crypto';
-import { cpSync, existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { cpSync, existsSync, mkdirSync, readFileSync, readdirSync, rmSync, writeFileSync } from 'node:fs';
 import { dirname, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { buildGraph } from '../src/graph.mjs';
@@ -62,11 +62,39 @@ const boot = `<script>
 
 // A content stamp on the app script: Pages caches aggressively, and a stale
 // app.js after a deploy is indistinguishable from a broken page.
-const stamp = createHash('sha256')
-  .update(readFileSync(join(ROOT, 'web', 'app.js')))
-  .update(readFileSync(join(ROOT, 'web', 'backend.js')))
-  .digest('hex')
-  .slice(0, 8);
+// Every file that ships, not just the entry point: a module imported without a
+// stamp is cached for ten minutes by Pages, and a stale static-backend.mjs
+// answers with yesterday's project. The stamp goes into the relative imports
+// too, so a deploy cannot half-apply.
+const shipped = [];
+(function collect(dir) {
+  for (const entry of readdirSync(dir, { withFileTypes: true })) {
+    const full = join(dir, entry.name);
+    if (entry.isDirectory()) collect(full);
+    else if (/\.(m?js|css)$/.test(entry.name)) shipped.push(full);
+  }
+})(join(OUT, 'web'));
+(function collectSrc(dir) {
+  for (const entry of readdirSync(dir, { withFileTypes: true })) {
+    const full = join(dir, entry.name);
+    if (entry.isDirectory()) collectSrc(full);
+    else if (/\.m?js$/.test(entry.name)) shipped.push(full);
+  }
+})(join(OUT, 'src'));
+
+const hash = createHash('sha256');
+for (const file of shipped.sort()) hash.update(readFileSync(file));
+const stamp = hash.digest('hex').slice(0, 8);
+
+// A relative import gets the stamp; a bare or absolute one is left alone.
+const stampImports = (file) => {
+  const text = readFileSync(file, 'utf8');
+  const next = text
+    .replace(/(\bfrom\s+['"])(\.{1,2}\/[^'"?]+)(['"])/g, (_, a, path, c) => a + path + '?v=' + stamp + c)
+    .replace(/(\bimport\(\s*['"])(\.{1,2}\/[^'"?]+)(['"]\s*\))/g, (_, a, path, c) => a + path + '?v=' + stamp + c);
+  if (next !== text) writeFileSync(file, next);
+};
+for (const file of shipped) if (/\.m?js$/.test(file)) stampImports(file);
 
 const html = readFileSync(join(ROOT, 'web', 'index.html'), 'utf8')
   .replace(

@@ -1,14 +1,14 @@
-import { templateFor } from './templates.js';
-import { BIND_ARGS, providerImplements } from './providers.js';
-import { builtinRegistry } from './registry.js';
-import { CAPABILITIES, capabilityFor, storageKind, storageUse } from './capabilities.js';
-import { deployNames, deployProvider } from './deploy.js';
-import { CLOUD_PROVIDERS, MANAGED_PROVIDERS, managedEndpoint, managedResource } from './emit/terraform.js';
-import { baseType, defaultValue } from './migrate.js';
-import { boundsOf, constraintOf, describeViolation, lengthArg, lengthBoundsOf, unknownFormatOf } from './constraints.js';
-import { isIsoInstant } from './instant.js';
-import { implCollisions, implImportBundle, implSignatureProblems } from './impl.js';
-import { VERSIONS, isKnownVersion } from './versions.js';
+import { templateFor } from './templates.js?v=1f4b02e2';
+import { BIND_ARGS, providerImplements } from './providers.js?v=1f4b02e2';
+import { builtinRegistry } from './registry.js?v=1f4b02e2';
+import { CAPABILITIES, capabilityFor, storageKind, storageUse } from './capabilities.js?v=1f4b02e2';
+import { deployNames, deployProvider } from './deploy.js?v=1f4b02e2';
+import { CLOUD_PROVIDERS, MANAGED_PROVIDERS, managedEndpoint, managedResource } from './emit/terraform.js?v=1f4b02e2';
+import { baseType, defaultValue } from './migrate.js?v=1f4b02e2';
+import { boundsOf, constraintOf, describeViolation, lengthArg, lengthBoundsOf, unknownFormatOf } from './constraints.js?v=1f4b02e2';
+import { isIsoInstant } from './instant.js?v=1f4b02e2';
+import { implCollisions, implImportBundle, implSignatureProblems } from './impl.js?v=1f4b02e2';
+import { VERSIONS, isKnownVersion } from './versions.js?v=1f4b02e2';
 const WRITE_OPS = new Set(['set', 'del', 'put', 'push', 'incr', 'decr', 'update', 'write', 'delete']);
 // The HTTP methods a route may name. Anything else (or no method at all)
 // would silently become GET with path "/" in the emitters.

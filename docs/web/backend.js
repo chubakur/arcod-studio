@@ -5,7 +5,7 @@
 
 export async function createBackend(options = {}) {
   if (typeof window !== 'undefined' && window.ARCOD_STATIC) {
-    const { createStaticBackend } = await import('./static-backend.mjs');
+    const { createStaticBackend } = await import('./static-backend.mjs?v=1f4b02e2');
     const source = options.source ?? window.ARCOD_SOURCE ?? (await fetchSource(options.spec ?? 'specs/tasks.arc'));
     const backend = createStaticBackend({ source, name: options.name ?? window.ARCOD_NAME ?? 'main.arc' });
     return backend;

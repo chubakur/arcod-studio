@@ -6,10 +6,10 @@
 // disk, or run a process. So a check here is a spec-only check, and a save is a
 // download.
 
-import { parse } from './vendor/arcod/parser.js';
-import { check } from './vendor/arcod/check.js';
-import { buildGraph } from '../src/graph.mjs';
-import { layoutGraph } from '../src/layout.mjs';
+import { parse } from './vendor/arcod/parser.js?v=1f4b02e2';
+import { check } from './vendor/arcod/check.js?v=1f4b02e2';
+import { buildGraph } from '../src/graph.mjs?v=1f4b02e2';
+import { layoutGraph } from '../src/layout.mjs?v=1f4b02e2';
 import {
   addOperation,
   addRule,
@@ -20,7 +20,7 @@ import {
   isEditable,
   renameOperation,
   spliceModule,
-} from '../src/edit.mjs';
+} from '../src/edit.mjs?v=1f4b02e2';
 
 // W018 says "this operation has no body"; in a browser there are no impl files
 // to look at, so it would fire on every templated operation and mean nothing.
