@@ -47,6 +47,26 @@ const KIND_LABEL = {
 // what". Drawing both at the same weight is what turns a module into spaghetti.
 export const REF_EDGES = new Set(['uses', 'bind', 'effect', 'type']);
 
+// How much ink each edge class gets at rest. Flow is the story; references are
+// context. The numbers matter more than they look: video-platform has 21 effect
+// wires and no flow edges at all, so at full weight the module drowns in its own
+// plumbing. A reference you can follow beats a reference you cannot see — hence
+// the hover focus in the canvas, which restores full weight on demand.
+export const EDGE_STYLE = {
+  uses: { width: 1, opacity: 0.45, dash: null },
+  bind: { width: 1, opacity: 0.5, dash: null },
+  effect: { width: 0.9, opacity: 0.32, dash: '2 4' },
+  type: { width: 0.8, opacity: 0.2, dash: '1 6' },
+  compensate: { width: 1.6, opacity: 0.85, dash: '6 4' },
+};
+
+const FLOW_STYLE = { width: 1.6, opacity: 0.85, dash: null };
+
+export function edgeStyle(kind) {
+  if (REF_EDGES.has(kind)) return EDGE_STYLE[kind] ?? EDGE_STYLE.uses;
+  return EDGE_STYLE[kind] ?? FLOW_STYLE;
+}
+
 export function colorFor(node) {
   return KIND_COLOR[node.kind] ?? '#8b93a7';
 }
@@ -93,15 +113,38 @@ export function renderSvg(graph, layout, options = {}) {
 
   parts.push('<g class="edges">');
   const refs = options.refs === true;
+  // Labels stack per destination so two bindings into the same provider do not
+  // print on top of each other.
+  const stack = new Map();
+  const seen = new Map();
+  for (const edge of layout.edges) {
+    if (!LABELLED.has(edge.kind) || !edge.label) continue;
+    stack.set(edge.to, (stack.get(edge.to) ?? 0) + 1);
+  }
   for (const edge of layout.edges) {
     if (!refs && REF_EDGES.has(edge.kind)) continue;
     const path = edgePath(edge, layout);
     if (!path) continue;
     const color = edgeColor(edge.kind);
     const flow = !REF_EDGES.has(edge.kind);
-    const dash = edge.kind === 'compensate' ? ' stroke-dasharray="6 4"' : edge.kind === 'effect' ? ' stroke-dasharray="2 4"' : edge.kind === 'type' ? ' stroke-dasharray="1 5"' : '';
+    const style = edgeStyle(edge.kind);
+    const dash = style.dash ? ` stroke-dasharray="${style.dash}"` : '';
+    // A 3px arrowhead on a 0.8px dotted line is a smudge, not a direction: type
+    // references carry their meaning in the label, so they go without a marker.
+    const marker =
+      edge.kind === 'type'
+        ? ''
+        : ` marker-end="url(#arrow-${EDGE_COLOR[edge.kind] ? edge.kind : 'uses'})"`;
+    let label = '';
+    if (LABELLED.has(edge.kind) && edge.label) {
+      const index = seen.get(edge.to) ?? 0;
+      seen.set(edge.to, index + 1);
+      label = edgeLabel(edge, layout, color, index, stack.get(edge.to) ?? 1);
+    }
+    // data-from/data-to are what the canvas dims by; matching edges by geometry
+    // lit up the wrong wires whenever two nodes shared one.
     parts.push(
-      `<g class="edge kind-${edge.kind}${flow ? ' flow' : ' ref'}"><path d="${path}" fill="none" stroke="${color}" stroke-width="${flow ? 1.6 : 1}" stroke-opacity="${flow ? 0.85 : 0.45}"${dash} marker-end="url(#arrow-${EDGE_COLOR[edge.kind] ? edge.kind : 'uses'})"><title>${esc(edge.kind + (edge.label ? ' · ' + edge.label : ''))}</title></path>${edgeLabel(edge, layout, color)}</g>`,
+      `<g class="edge kind-${edge.kind}${flow ? ' flow' : ' ref'}" data-from="${esc(edge.from)}" data-to="${esc(edge.to)}" data-kind="${esc(edge.kind)}"><path d="${path}" fill="none" stroke="${color}" stroke-width="${style.width}" stroke-opacity="${style.opacity}"${dash}${marker}><title>${esc(edge.kind + (edge.label ? ' · ' + edge.label : ''))}</title></path>${label}</g>`,
     );
   }
   parts.push('</g>');
@@ -136,14 +179,19 @@ function nodeSvg(node) {
   ].join('');
 }
 
-function edgeLabel(edge, layout, color) {
-  if (!['uses', 'bind'].includes(edge.kind) || !edge.label) return '';
+// The label goes where the wire passes closest to its destination column: the
+// middle of the corridor is where a bundle of references converges, and a name
+// printed in the middle of a fan is a name nobody reads.
+const LABELLED = new Set(['uses', 'bind']);
+
+function edgeLabel(edge, layout, color, index = 0, count = 1) {
   const s = layout.nodes.find((n) => n.id === edge.from);
   const t = layout.nodes.find((n) => n.id === edge.to);
   if (!s || !t) return '';
+  const midY = (s.y + s.h / 2 + t.y + t.h / 2) / 2;
+  const y = midY + (index - (count - 1) / 2) * 12;
   const x = (s.x + s.w + t.x) / 2;
-  const y = (s.y + s.h / 2 + t.y + t.h / 2) / 2;
-  return `<text x="${x}" y="${y - 4}" text-anchor="middle" font-size="9" fill="${color}" fill-opacity="0.9" paint-order="stroke" stroke="#0f1117" stroke-width="3">${esc(truncate(edge.label, 14))}</text>`;
+  return `<text class="edge-label" x="${x}" y="${y + 3}" text-anchor="middle" font-size="9.5" fill="${color}" fill-opacity="0.95" paint-order="stroke" stroke="#0f1117" stroke-width="3.5" stroke-linejoin="round">${esc(truncate(edge.label, 16))}</text>`;
 }
 
 export function edgePath(edge, layout) {

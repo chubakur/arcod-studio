@@ -3,6 +3,8 @@
 // on every run, so the text stays the only source of truth.
 
 import { renderSvg, colorFor, edgeColor, kindLabel } from '../src/svg.mjs';
+import { layoutGraph } from '../src/layout.mjs';
+import { neighbourhood } from '../src/graph.mjs';
 import { createBackend } from './backend.js';
 import { buildHash, decodeSpec, encodeSpec, readHash } from './share.js';
 
@@ -14,6 +16,9 @@ const state = {
   selected: null,
   query: '',
   refs: false,
+  // Kinds the legend has switched off. Hiding is a rebuild, not a filter: the
+  // lanes close up instead of leaving holes where the boxes used to be.
+  hide: new Set(),
   env: 'all',
   svg: null,
   nodeEls: new Map(),
@@ -37,6 +42,7 @@ async function init() {
     // ?env=prod makes a link shareable; the value is validated by the server.
     const search = new URLSearchParams(location.search);
     const refsParam = search.get('refs');
+    state.hide = new Set((search.get('hide') ?? '').split(',').filter(Boolean));
     state.refs = refsParam === 'all';
     const wanted = search.get('env') ?? '';
     // No ?refs= means "let the server decide": a module with no flow at all is
@@ -102,24 +108,7 @@ function applyPayload(data) {
   $('#module').textContent = data.module.name + (data.module.version ? ' ' + data.module.version : '');
   const where = shortPath(data.spec) + (data.module.meta && data.module.meta.owner ? ' · ' + data.module.meta.owner : '');
   $('#spec').textContent = where;
-  // Count what is actually on the canvas, not what the module holds: with the
-  // reference layer off, "66 nodes" over 43 boxes is a lie the eye notices.
-  const drawnNodes = data.layout.nodes.length;
-  const drawnEdges = countEdges(data);
-  const hidden = data.nodes.length - drawnNodes;
-  $('#counts').innerHTML =
-    '<span><b>' +
-    drawnNodes +
-    '</b>' +
-    (hidden > 0 ? '/' + data.nodes.length : '') +
-    ' nodes</span>' +
-    '<span><b>' +
-    drawnEdges +
-    '</b>' +
-    (hidden > 0 ? ' edges' : ' edges') +
-    '</span>' +
-    '<span><b>' + data.groups.length + '</b> groups</span>' +
-    (hidden > 0 ? '<span class="muted">refs hidden — press r</span>' : '');
+
 
   state.graph = {
     module: data.module,
@@ -128,10 +117,14 @@ function applyPayload(data) {
     groups: data.groups,
     diagnostics: data.diagnostics,
   };
-  state.layout = mergeLayout(data);
+  // The layout runs here, not on the server: the legend can hide a kind without
+  // a round trip, and both backends answer with the same graph anyway. Same
+  // module as the CLI, so the picture does not drift from the exported SVG.
+  state.layout = layoutGraph(state.graph, { refs: state.refs, hide: state.hide });
 
   legend();
   paint();
+  repaintCounts();
 
   const errors = data.diagnostics.filter((d) => d.severity === 'error');
   const warnings = data.diagnostics.filter((d) => d.severity !== 'error');
@@ -152,27 +145,6 @@ function applyPayload(data) {
   }
 }
 
-function countEdges(data) {
-  const drawn = new Set(data.layout.nodes.map((n) => n.id));
-  return data.edges.filter((e) => drawn.has(e.from) && drawn.has(e.to)).length;
-}
-
-function mergeLayout(data) {
-  const byId = new Map(data.nodes.map((n) => [n.id, n]));
-  const nodes = data.layout.nodes
-    .map((p) => {
-      const node = byId.get(p.id);
-      return node ? { ...node, ...p } : null;
-    })
-    .filter(Boolean);
-  return {
-    nodes,
-    edges: data.edges,
-    groups: data.layout.groups,
-    width: data.layout.width,
-    height: data.layout.height,
-  };
-}
 
 function paint() {
   const stage = $('#stage');
@@ -185,11 +157,11 @@ function paint() {
   state.svg.querySelectorAll('[data-node]').forEach((g) => state.nodeEls.set(g.getAttribute('data-node'), g));
   state.svg.querySelectorAll('.edge').forEach((g) => {
     const path = g.querySelector('path');
-    g.dataset.from = null;
     if (path) path.style.pointerEvents = 'stroke';
   });
   applyView();
   applyFilter();
+  wireFocus();
   if (state.selected && state.nodeEls.has(state.selected)) state.nodeEls.get(state.selected).classList.add('selected');
   else if (state.selected) state.selected = null;
 }
@@ -372,6 +344,7 @@ function syncQuery() {
   const params = new URLSearchParams();
   if (state.env && state.env !== 'all') params.set('env', state.env);
   if (state.refs) params.set('refs', 'all');
+  if (state.hide.size > 0) params.set('hide', [...state.hide].join(','));
   const query = params.toString() ? '?' + params.toString() : '';
   history.replaceState(null, '', location.pathname + query + location.hash);
 }
@@ -536,33 +509,68 @@ function applyFilter() {
     el.classList.toggle('hit', active && hit && ids.size <= 3);
   }
   state.svg.querySelectorAll('.edge').forEach((g) => {
-    const path = g.querySelector('path');
-    if (!path) return;
-    const d = path.getAttribute('d') || '';
-    void d;
-    g.classList.toggle('dim', active && !edgeMatches(g, ids));
+    g.classList.toggle('dim', active && !(ids.has(g.getAttribute('data-from')) || ids.has(g.getAttribute('data-to'))));
   });
 }
 
-function edgeMatches(groupEl, ids) {
-  // Edge groups carry no ids in the markup; match by geometry: an edge is a hit
-  // when a matched node's box is near one of its ends. Cheap and good enough
-  // for a filter highlight.
-  const path = groupEl.querySelector('path');
-  if (!path) return false;
-  const m = (path.getAttribute('d') || '').match(/^M ([\d.]+) ([\d.]+)/);
-  if (!m) return false;
-  const x = Number(m[1]);
-  const y = Number(m[2]);
-  for (const id of ids) {
-    const node = state.layout.nodes.find((n) => n.id === id);
-    if (!node) continue;
-    if (Math.abs(node.x + node.w - x) < 2 && Math.abs(node.y + node.h / 2 - y) < 2) return true;
-    if (Math.abs(node.x - x) < 2 && Math.abs(node.y + node.h / 2 - y) < 2) return true;
-  }
-  return false;
+
+// ------------------------------------------------------------ hover focus
+// A reference layer is only readable one node at a time. Hovering a box lights
+// its own wires and drops everything else to a wash; the selection keeps that
+// focus when the pointer leaves, so you can walk to the inspector without
+// losing the thread.
+function wireFocus() {
+  if (!state.svg) return;
+  state.svg.addEventListener('mouseover', (event) => {
+    const nodeEl = event.target.closest('[data-node]');
+    if (nodeEl) {
+      state.hovered = { kind: 'node', id: nodeEl.getAttribute('data-node') };
+      return applyFocus(state.hovered);
+    }
+    const edgeEl = event.target.closest('.edge');
+    if (edgeEl) {
+      state.hovered = {
+        kind: 'edge',
+        id: edgeEl.getAttribute('data-from') + '->' + edgeEl.getAttribute('data-to') + ':' + edgeEl.getAttribute('data-kind'),
+        from: edgeEl.getAttribute('data-from'),
+        to: edgeEl.getAttribute('data-to'),
+      };
+      return applyFocus(state.hovered);
+    }
+    state.hovered = null;
+    applyFocus(null);
+  });
+  state.svg.addEventListener('mouseleave', () => {
+    state.hovered = null;
+    applyFocus(null);
+  });
 }
 
+function focusedIds() {
+  const target = state.hovered ?? (state.selected ? { kind: 'node', id: state.selected } : null);
+  if (!target) return null;
+  if (target.kind === 'node') return { nodes: neighbourhood(state.graph, target.id), edgeId: null };
+  return { nodes: { nodes: new Set([target.from, target.to]), edges: new Set([target.id]) }, edgeId: target.id };
+}
+
+function applyFocus() {
+  if (!state.svg) return;
+  const focus = focusedIds();
+  for (const [id, el] of state.nodeEls) {
+    el.classList.toggle('muted', focus ? !focus.nodes.nodes.has(id) : false);
+  }
+  for (const el of state.svg.querySelectorAll('.edge')) {
+    const id = el.getAttribute('data-from') + '->' + el.getAttribute('data-to') + ':' + el.getAttribute('data-kind');
+    const lit = focus ? focus.nodes.edges.has(id) : false;
+    el.classList.toggle('muted', focus ? !lit : false);
+    el.classList.toggle('lit', lit);
+  }
+}
+
+// The legend is not decoration: it is the density control. A module with eight
+// providers and seventeen type references is correct and unreadable at the same
+// time, and the answer to that is to draw fewer things — not to draw them
+// fainter — so a click on a kind takes that column out of the picture.
 function legend() {
   const kinds = [...new Set(state.graph.nodes.map((n) => n.kind))];
   const order = ['service', 'op', 'job', 'saga', 'workflow', 'step', 'capability', 'provider', 'ui', 'type'];
@@ -571,9 +579,58 @@ function legend() {
   box.innerHTML = kinds
     .map((kind) => {
       const color = colorFor({ kind });
-      return '<span class="item"><span class="dot" style="background:' + color + '"></span>' + kindLabel(kind) + '</span>';
+      const off = state.hide.has(kind);
+      const count = state.graph.nodes.filter((n) => n.kind === kind).length;
+      return (
+        '<button class="item' +
+        (off ? ' off' : '') +
+        '" data-kind="' + kind + '" title="' +
+        (off ? 'show ' : 'hide ') + count + ' ' + kindLabel(kind) + (count === 1 ? '' : 's') +
+        '">' +
+        '<span class="dot" style="background:' + color + '"></span>' + kindLabel(kind) + '</button>'
+      );
     })
     .join('');
+  box.querySelectorAll('[data-kind]').forEach((item) => {
+    item.addEventListener('click', () => toggleKind(item.getAttribute('data-kind')));
+  });
+}
+
+function toggleKind(kind) {
+  if (state.hide.has(kind)) state.hide.delete(kind);
+  else state.hide.add(kind);
+  if (state.hide.has(kind) && state.selected && state.graph.nodes.find((n) => n.id === state.selected)?.kind === kind) {
+    clearSelection();
+  }
+  relayout();
+}
+
+// Everything that changes what is drawn goes through here, so the picture, the
+// counts, the legend and the address bar cannot disagree.
+function relayout() {
+  state.layout = layoutGraph(state.graph, { refs: state.refs, hide: state.hide });
+  legend();
+  paint();
+  repaintCounts();
+  state.hovered = null;
+  applyFocus(null);
+  if (state.selected && !state.nodeEls.has(state.selected)) clearSelection({ hash: false });
+  syncQuery();
+}
+
+function repaintCounts() {
+  const drawn = state.layout.nodes.length;
+  const total = state.graph.nodes.length;
+  const hidden = total - drawn;
+  $('#counts').innerHTML =
+    '<span><b>' + drawn + '</b>' + (hidden > 0 ? '/' + total : '') + ' nodes</span>' +
+    '<span><b>' + state.layout.edges.length + '</b> edges</span>' +
+    '<span><b>' + state.layout.groups.length + '</b> groups</span>' +
+    (hidden > 0
+      ? '<span class="muted">' +
+        (state.refs ? 'hidden: ' + [...state.hide].join(', ') + ' — click the legend' : 'refs hidden — press r') +
+        '</span>'
+      : '');
 }
 
 // ------------------------------------------------------------------ selection
@@ -582,6 +639,7 @@ function select(id, opts = {}) {
   if (!node) return;
   state.selected = id;
   for (const [nodeId, el] of state.nodeEls) el.classList.toggle('selected', nodeId === id);
+  applyFocus();
   if (opts.scroll !== false) {
     const p = state.layout.nodes.find((n) => n.id === id);
     if (p) {
@@ -600,10 +658,11 @@ function select(id, opts = {}) {
   renderAside(node);
 }
 
-function clearSelection() {
+function clearSelection(opts = {}) {
   state.selected = null;
   for (const el of state.nodeEls.values()) el.classList.remove('selected');
-  syncHash();
+  applyFocus();
+  if (opts.hash !== false) syncHash();
   $('#aside').innerHTML =
     '<p class="empty">Pick a node. The canvas is a projection of the <code>.arc</code> file — it never becomes the source of truth.</p>';
 }
@@ -693,6 +752,8 @@ function renderAside(node) {
   }
 
   if (node.kind === 'service') aside.appendChild(addOperationSection(node));
+  if (node.kind === 'service') aside.appendChild(addRuleSection(node));
+  if (node.kind === 'type') aside.appendChild(typeSection(node));
   if (editableNode) aside.appendChild(deleteOperationSection(node));
 
   const out = state.graph.edges.filter((e) => e.from === node.id);
@@ -1018,6 +1079,182 @@ function newServicePanel() {
       button.disabled = false;
     }
   });
+}
+
+
+// A type has no clauses to splice, but the compiler gives its definition its own
+// range. Comments inside that range are the one thing a whole-range replace would
+// silently swallow, so such a type is shown read-only with the reason instead of
+// being rewritten behind the author's back.
+function typeSection(node) {
+  const details = node.details || {};
+  const definition = String(details.definition ?? '');
+  const box = document.createElement('section');
+  const heading = document.createElement('h3');
+  heading.textContent = 'edit · checked by arcod';
+  box.appendChild(heading);
+
+  const wrap = document.createElement('div');
+  wrap.className = 'edit-wrap';
+  wrap.dataset.field = 'definition';
+  const row = document.createElement('div');
+  row.className = 'row edit';
+  const key = document.createElement('span');
+  key.className = 'k';
+  key.textContent = 'definition';
+  const value = document.createElement('span');
+  value.className = 'v';
+  const input = document.createElement('textarea');
+  input.value = definition;
+  input.rows = Math.min(10, Math.max(2, definition.split('\n').length));
+  input.spellcheck = false;
+  input.setAttribute('aria-label', 'type definition');
+  const save = document.createElement('button');
+  save.className = 'save';
+  save.type = 'button';
+  save.textContent = 'save';
+  save.disabled = true;
+  value.appendChild(input);
+  value.appendChild(save);
+  row.appendChild(key);
+  row.appendChild(value);
+  wrap.appendChild(row);
+
+  const note = document.createElement('div');
+  note.className = 'note';
+  wrap.appendChild(note);
+
+  if (definition.includes('//')) {
+    input.readOnly = true;
+    note.textContent = 'this definition has comments inside — edit it in your editor, the canvas would drop them';
+    note.className = 'note';
+    box.appendChild(wrap);
+    return box;
+  }
+
+  input.addEventListener('input', () => {
+    save.disabled = input.value.trim() === definition.trim() || input.value.trim() === '';
+  });
+  input.addEventListener('keydown', (event) => {
+    if (event.key === 'Enter' && (event.metaKey || event.ctrlKey) && !save.disabled) {
+      event.preventDefault();
+      commit();
+    }
+  });
+  save.addEventListener('click', commit);
+
+  async function commit() {
+    if (save.disabled) return;
+    save.disabled = true;
+    note.textContent = 'arcod check…';
+    note.className = 'note pending';
+    try {
+      const body = await state.backend.editType({
+        nodeId: node.id,
+        value: input.value.trim(),
+        env: state.data.env,
+      });
+      if (!body.ok) {
+        save.disabled = false;
+        note.textContent = body.error || 'edit rejected';
+        note.className = 'note bad';
+        return;
+      }
+      applyPayload(body.payload);
+      select(node.id, { scroll: false });
+      const fresh = document.querySelector('.edit-wrap[data-field="definition"] .note');
+      if (fresh) {
+        fresh.textContent = body.changed ? 'saved · check clean' : 'unchanged';
+        fresh.className = 'note good';
+      }
+    } catch (error) {
+      save.disabled = false;
+      note.textContent = 'cannot reach the backend: ' + error.message;
+      note.className = 'note bad';
+    }
+  }
+
+  box.appendChild(wrap);
+  return box;
+}
+
+// A rule is one line inside `rules { }`: adding one is an insert before the
+// block's closing brace, the same shape as adding an operation.
+function addRuleSection(node) {
+  const box = document.createElement('section');
+  const heading = document.createElement('h3');
+  heading.textContent = 'add rule';
+  box.appendChild(heading);
+
+  const wrap = document.createElement('div');
+  wrap.className = 'add-form';
+  wrap.dataset.form = 'rule';
+  const row = document.createElement('div');
+  row.className = 'row edit';
+  const key = document.createElement('span');
+  key.className = 'k';
+  key.textContent = 'rule';
+  const value = document.createElement('span');
+  value.className = 'v';
+  const input = document.createElement('input');
+  input.placeholder = 'unique Task.title';
+  input.spellcheck = false;
+  input.setAttribute('aria-label', 'new rule');
+  value.appendChild(input);
+  row.appendChild(key);
+  row.appendChild(value);
+  wrap.appendChild(row);
+
+  const actions = document.createElement('div');
+  actions.className = 'add-actions';
+  const button = document.createElement('button');
+  button.className = 'save';
+  button.type = 'button';
+  button.textContent = 'add rule';
+  const note = document.createElement('span');
+  note.className = 'note';
+  actions.appendChild(button);
+  actions.appendChild(note);
+  wrap.appendChild(actions);
+
+  button.addEventListener('click', async () => {
+    const rule = input.value.trim();
+    if (!rule) {
+      note.textContent = 'a rule is required';
+      note.className = 'note bad';
+      return;
+    }
+    button.disabled = true;
+    note.textContent = 'arcod check…';
+    note.className = 'note pending';
+    try {
+      const body = await state.backend.addRule({
+        serviceName: String(node.label ?? ''),
+        rule,
+        env: state.data.env,
+      });
+      if (!body.ok) {
+        note.textContent = body.error || 'rejected';
+        note.className = 'note bad';
+        return;
+      }
+      applyPayload(body.payload);
+      select(node.id, { scroll: false });
+      const fresh = document.querySelector('.add-form[data-form="rule"] .note');
+      if (fresh && body.added) {
+        fresh.textContent = 'added ' + body.added + ' · check clean';
+        fresh.className = 'note good';
+      }
+    } catch (error) {
+      note.textContent = 'cannot reach the backend: ' + error.message;
+      note.className = 'note bad';
+    } finally {
+      button.disabled = false;
+    }
+  });
+
+  box.appendChild(wrap);
+  return box;
 }
 
 function addOperationSection(node) {

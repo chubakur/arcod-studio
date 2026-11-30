@@ -14,6 +14,7 @@ const KIND_RANK = {
 
 export function buildGraph(ast, opts = {}) {
   const includeTypes = opts.types !== false;
+  const source = typeof opts.source === 'string' ? opts.source : null;
   // One environment at a time, or all of them: three `redis` providers for
   // dev/prod/test are correct data and a terrible picture.
   const envFilter = opts.env ?? null;
@@ -75,7 +76,23 @@ export function buildGraph(ast, opts = {}) {
 
   const addTypeNode = (name) => {
     const id = `type:${name}`;
-    if (!addNode({ id, kind: 'type', label: name, group: 'types', loc: typeLoc(name) })) return id;
+    const decl = (ast.types ?? []).find((t) => t.name === name);
+    const loc = decl?.type?.loc ?? null;
+    // The definition is shown and edited as the author wrote it: a reprint from
+    // the AST would silently reformat a record every time the inspector opened.
+    const definition = loc && source ? source.slice(loc.offset, loc.end) : decl ? typeText(decl.type) : null;
+    if (
+      !addNode({
+        id,
+        kind: 'type',
+        label: name,
+        group: 'types',
+        loc: typeLoc(name),
+        details: { definition, defOffset: loc?.offset ?? null, defEnd: loc?.end ?? null },
+      })
+    ) {
+      return id;
+    }
     return id;
   };
 
@@ -102,7 +119,10 @@ export function buildGraph(ast, opts = {}) {
       loc: svc.loc,
       details: {
         roles: svc.roles ?? [],
-        rules: (svc.rules ?? []).map((r) => r.name ?? r.kind),
+        // A rule reads as the author wrote it: `unique Task.title`, not `unique`.
+        rules: (svc.rules ?? []).map((r) =>
+          r.path ? (r.kind ? r.kind + ' ' : '') + r.path : (r.name ?? r.kind),
+        ),
         effects: svc.effects?.allow ?? [],
         meta: svc.meta ?? {},
       },
@@ -442,3 +462,16 @@ function exprText(expr) {
 }
 
 export { KIND_RANK };
+
+// Who touches whom. The canvas highlights a node's neighbourhood on hover, and
+// doing that from geometry (as the search filter does) would light up the wrong
+// wires the moment two nodes share an edge — so it is answered from the model.
+export function neighbourhood(graph, id) {
+  const edges = graph.edges.filter((edge) => edge.from === id || edge.to === id);
+  const nodes = new Set([id]);
+  for (const edge of edges) {
+    nodes.add(edge.from);
+    nodes.add(edge.to);
+  }
+  return { nodes, edges: new Set(edges.map((edge) => edge.id)) };
+}

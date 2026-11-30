@@ -12,8 +12,10 @@ import { buildGraph } from '../src/graph.mjs';
 import { layoutGraph } from '../src/layout.mjs';
 import {
   addOperation,
+  addRule,
   addService,
   applyEdit,
+  applyTypeEdit,
   deleteOperation,
   isEditable,
   renameOperation,
@@ -248,6 +250,47 @@ export function createStaticBackend({ source, name = 'main.arc' }) {
       const result = commit(addition.text, env, { added: addition.added });
       return Promise.resolve(result);
     },
+    editType(request) {
+      const { nodeId, value, env } = request ?? {};
+      const name = /^type:(.+)$/.exec(nodeId ?? '')?.[1];
+      if (!name) return Promise.resolve(fail('unknown type node: ' + nodeId));
+      let ast;
+      try {
+        ast = currentAst();
+      } catch (error) {
+        return Promise.resolve({ status: 500, body: { ok: false, error: 'the spec does not parse: ' + error.message } });
+      }
+      const decl = (ast.types ?? []).find((t) => t.name === name);
+      if (!decl) return Promise.resolve({ status: 404, body: { ok: false, error: 'no such type: ' + name } });
+      let edited;
+      try {
+        edited = applyTypeEdit(text, decl, value);
+      } catch (error) {
+        return Promise.resolve(fail(error.message));
+      }
+      if (!edited.changed) {
+        return Promise.resolve({ status: 200, body: { ok: true, changed: false, payload: payloadFor(env ?? view.env, view.refs) } });
+      }
+      return Promise.resolve(commit(edited.text, env, { before: edited.before, after: edited.after }));
+    },
+    addRule(request) {
+      const { serviceName, rule, env } = request ?? {};
+      let ast;
+      try {
+        ast = currentAst();
+      } catch (error) {
+        return Promise.resolve({ status: 500, body: { ok: false, error: 'the spec does not parse: ' + error.message } });
+      }
+      const service = (ast.services ?? []).find((s) => s.name === serviceName);
+      if (!service) return Promise.resolve({ status: 404, body: { ok: false, error: 'no such service: ' + serviceName } });
+      let addition;
+      try {
+        addition = addRule(text, service, rule);
+      } catch (error) {
+        return Promise.resolve(fail(error.message));
+      }
+      return Promise.resolve(commit(addition.text, env, { added: addition.added }));
+    },
     setSource(next, nextName) {
       text = String(next ?? '');
       if (nextName) fileName = nextName;
@@ -267,6 +310,8 @@ export function createStaticBackend({ source, name = 'main.arc' }) {
     addOp: unwrap(raw.addOp),
     deleteOp: unwrap(raw.deleteOp),
     addService: unwrap(raw.addService),
+    editType: unwrap(raw.editType),
+    addRule: unwrap(raw.addRule),
   };
   // A spread copies a getter's value, not the getter: the text has to be read
   // live or the canvas would keep rendering the spec it started with.

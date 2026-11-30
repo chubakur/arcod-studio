@@ -6,7 +6,9 @@ import {
   spliceModule,
   fieldValue,
   addOperation,
+  addRule,
   addService,
+  applyTypeEdit,
   deleteOperation,
   renameOperation,
   validateOperation,
@@ -268,4 +270,68 @@ test('a new service is refused when the name is taken or malformed', () => {
   assert.throws(() => addService(source, ast, { name: 'A' }), /already has a service named A/);
   assert.throws(() => addService(source, ast, { name: 'billing' }), /upper-case/);
   assert.throws(() => addService(source, ast, { name: 'B', route: 'x' }), /route must look like/);
+});
+
+// ------------------------------------------------------------------- types
+test('a type definition is replaced by its own range', () => {
+  const source = 'type TaskId = uuid\ntype Task = {\n  id: TaskId\n}\n';
+  const at = source.indexOf('uuid');
+  const decl = { name: 'TaskId', type: { loc: { offset: at, end: at + 4 } } };
+  const result = applyTypeEdit(source, decl, 'string');
+  assert.equal(result.before, 'uuid');
+  assert.equal(result.text, 'type TaskId = string\ntype Task = {\n  id: TaskId\n}\n');
+});
+
+test('a record definition can be rewritten, newlines and all', () => {
+  const source = 'type T = {\n  a: int\n}\n';
+  const at = source.indexOf('{');
+  const decl = { name: 'T', type: { loc: { offset: at, end: source.lastIndexOf('}') + 1 } } };
+  const result = applyTypeEdit(source, decl, '{\n  a: int,\n  b: string\n}');
+  assert.equal(result.changed, true);
+  assert.ok(result.text.includes('b: string'));
+});
+
+test('a definition with comments is refused, not silently flattened', () => {
+  const source = 'type T = {\n  // why\n  a: int\n}\n';
+  const at = source.indexOf('{');
+  const decl = { name: 'T', type: { loc: { offset: at, end: source.lastIndexOf('}') + 1 } } };
+  assert.throws(() => applyTypeEdit(source, decl, 'int'), /comments inside/);
+});
+
+test('a type edit is validated and a no-op is reported', () => {
+  const source = 'type T = uuid\n';
+  const at = source.indexOf('uuid');
+  const decl = { name: 'T', type: { loc: { offset: at, end: at + 4 } } };
+  assert.throws(() => applyTypeEdit(source, decl, 'uuid{'), /must be a type/);
+  assert.equal(applyTypeEdit(source, decl, 'uuid').changed, false);
+});
+
+// ------------------------------------------------------------------- rules
+function ruleFixture() {
+  const text = 'service S : http {\n  rules {\n    unique A.b\n  }\n}\n';
+  return {
+    text,
+    service: {
+      name: 'S',
+      loc: { offset: 0, end: text.length },
+      rules: [{ kind: 'unique', path: 'A.b', loc: { line: 3, offset: text.indexOf('A.b'), end: text.indexOf('A.b') + 3 } }],
+    },
+  };
+}
+
+test('a rule is appended inside the block at its neighbour indent', () => {
+  const { text, service } = ruleFixture();
+  const result = addRule(text, service, 'unique A.c');
+  assert.ok(result.text.includes('    unique A.b\n    unique A.c\n  }'));
+  assert.equal(result.added, 'unique A.c');
+});
+
+test('a rule that is already there, or is malformed, is refused', () => {
+  const { text, service } = ruleFixture();
+  assert.throws(() => addRule(text, service, 'unique A.b'), /already has that rule/);
+  assert.throws(() => addRule(text, service, 'unique { A.b }'), /one line without braces/);
+  assert.throws(
+    () => addRule(text, { name: 'X', loc: { offset: 0, end: 10 }, rules: [] }, 'unique A.b'),
+    /no rules block/,
+  );
 });

@@ -13,7 +13,9 @@ import { layoutGraph } from '../src/layout.mjs';
 import { renderSvg } from '../src/svg.mjs';
 import {
   addOperation,
+  addRule,
   addService,
+  applyTypeEdit,
   applyEdit,
   deleteOperation,
   isEditable,
@@ -172,7 +174,7 @@ const fileText = (() => {
 // The same projection and layout serve the one-shot export and every request of
 // --serve, so the picture cannot differ between the two.
 function makePayload(env, refs) {
-  const graph = buildGraph(ast, { types: true, env: env === 'all' ? undefined : env });
+  const graph = buildGraph(ast, { types: true, source: fileText, env: env === 'all' ? undefined : env });
   // Auto: a module whose only structure is references (no calls, no saga steps)
   // would draw as a handful of unconnected boxes with the layer off. If there is
   // no flow to show, show the references instead of an empty picture.
@@ -218,7 +220,7 @@ if (flags.stdout) {
 }
 
 if (flags.svg) {
-  const graph = buildGraph(ast, { types: true, env: flags.env === 'all' ? undefined : flags.env });
+  const graph = buildGraph(ast, { types: true, source: fileText, env: flags.env === 'all' ? undefined : flags.env });
   const refs = payload.refs === true;
   const svg = renderSvg(graph, layoutGraph(graph, { refs }), { background: '#0f1117', refs });
   writeFileSync(resolve(flags.svg), svg);
@@ -500,6 +502,70 @@ async function handleAddService(request) {
   return result;
 }
 
+// A type is not an operation: it has no clause lines to splice, but the compiler
+// gives the definition its own range, so the same transaction applies.
+async function handleEditType(request) {
+  const { nodeId, value, env } = request ?? {};
+  const name = /^type:(.+)$/.exec(nodeId ?? '')?.[1];
+  if (!name) return { status: 400, body: { ok: false, error: 'unknown type node: ' + nodeId } };
+
+  let fresh;
+  try {
+    fresh = compileAst();
+  } catch (error) {
+    return { status: 500, body: { ok: false, error: 'compiler failed: ' + error.message } };
+  }
+  const decl = (fresh.types ?? []).find((t) => t.name === name);
+  if (!decl) return { status: 404, body: { ok: false, error: 'no such type: ' + name } };
+
+  const file = resolveSpecPath(fresh);
+  const source = readFileSync(file, 'utf8');
+  let edited;
+  try {
+    edited = applyTypeEdit(source, decl, value);
+  } catch (error) {
+    return { status: 400, body: { ok: false, error: error.message } };
+  }
+  const wanted = wantedEnv(env);
+  if (!edited.changed) {
+    return { status: 200, body: { ok: true, changed: false, payload: payloadFor(wanted) } };
+  }
+  const result = commit(source, file, edited.text, wanted);
+  if (result.body.ok) {
+    result.body.before = edited.before;
+    result.body.after = edited.after;
+  }
+  return result;
+}
+
+// A rule is one line inside `rules { }`, so adding one is an insert before the
+// block's closing brace — the same shape as adding an operation.
+async function handleAddRule(request) {
+  const { serviceName, rule, env } = request ?? {};
+  if (!serviceName) return { status: 400, body: { ok: false, error: 'serviceName is required' } };
+
+  let fresh;
+  try {
+    fresh = compileAst();
+  } catch (error) {
+    return { status: 500, body: { ok: false, error: 'compiler failed: ' + error.message } };
+  }
+  const service = (fresh.services ?? []).find((s) => s.name === serviceName);
+  if (!service) return { status: 404, body: { ok: false, error: 'no such service: ' + serviceName } };
+
+  const file = resolveSpecPath(fresh);
+  const source = readFileSync(file, 'utf8');
+  let addition;
+  try {
+    addition = addRule(source, service, rule);
+  } catch (error) {
+    return { status: 400, body: { ok: false, error: error.message } };
+  }
+  const result = commit(source, file, addition.text, wantedEnv(env));
+  if (result.body.ok) result.body.added = addition.added;
+  return result;
+}
+
 function wantedEnv(env) {
   return env && env !== 'all' && environments.includes(env) ? env : 'all';
 }
@@ -531,6 +597,8 @@ if (flags.serve) {
           else if (url.pathname === '/api/delete-op') result = await handleDeleteOp(body);
           else if (url.pathname === '/api/rename') result = await handleRename(body);
           else if (url.pathname === '/api/add-service') result = await handleAddService(body);
+          else if (url.pathname === '/api/edit-type') result = await handleEditType(body);
+          else if (url.pathname === '/api/add-rule') result = await handleAddRule(body);
           else result = { status: 404, body: { ok: false, error: 'unknown endpoint: ' + url.pathname } };
         } catch (error) {
           result = { status: 400, body: { ok: false, error: error.message } };

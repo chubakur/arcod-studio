@@ -12,9 +12,11 @@ export const EDITABLE = ['route', 'errors', 'effects', 'returns'];
 // A type is not a clause line: it lives after `->` in the operation header, so
 // it gets its own range finder. Permissive on purpose — `arcod check` is the
 // judge of whether the type exists; this only keeps the file from being mangled.
-function looksLikeType(value) {
+function looksLikeType(value, opts = {}) {
   const text = String(value ?? '').trim();
-  if (!text || text.length > 200 || /[;\n]/.test(text)) return false;
+  if (!text || text.length > 400) return false;
+  if (/;/.test(text)) return false;
+  if (!opts.multiline && /\n/.test(text)) return false;
   if (!/^[A-Za-z_{]/.test(text)) return false;
   let depth = 0;
   for (const char of text) {
@@ -369,4 +371,44 @@ export function addService(source, ast, input) {
   }
   const base = source.endsWith('\n') ? source : source + '\n';
   return { text: base + '\n' + block + '\n', added: 'svc:' + service.name, service };
+}
+// A type definition is a range the compiler already told us: the RHS of
+// `type X = …` carries its own Loc. Comments inside it are the one thing a
+// whole-range replace would silently drop, so such a type is refused instead of
+// being rewritten behind the author's back.
+export function applyTypeEdit(source, decl, value) {
+  const text = String(value ?? '').trim();
+  if (!looksLikeType(text, { multiline: true })) {
+    throw new Error('a type must be a type expression: uuid, list<Task>, { id: uuid }');
+  }
+  const loc = decl?.type?.loc;
+  if (!loc || loc.offset == null) throw new Error('this type carries no source offsets — reload the spec');
+  const before = source.slice(loc.offset, loc.end);
+  if (before.includes('//')) {
+    throw new Error('this definition has comments inside it — edit it in your editor, the canvas would drop them');
+  }
+  if (before === text) return { text: source, changed: false, before, after: text };
+  return { text: source.slice(0, loc.offset) + text + source.slice(loc.end), changed: true, before, after: text };
+}
+
+export function addRule(source, service, rule) {
+  const text = String(rule ?? '').trim();
+  if (!text || /[;{}\n]/.test(text)) throw new Error('a rule is one line without braces: unique Task.title');
+  if ((service.rules ?? []).some((r) => [r.path, r.name].filter(Boolean).includes(text.split(/\s+/).slice(1).join(' ')))) {
+    throw new Error('this service already has that rule');
+  }
+  const block = findBlock(source, service, 'rules');
+  if (!block) throw new Error('this service has no rules block to add to');
+  const first = (service.rules ?? [])[0];
+  const indent = first ? lineIndent(source, first.loc.offset) : lineIndent(source, block.open) + '  ';
+  const lineStart = source.lastIndexOf('\n', block.close) + 1;
+  const before = source.slice(0, lineStart);
+  const separator = before.endsWith('\n\n') ? '' : '';
+  void separator;
+  return { text: before + indent + text + '\n' + source.slice(lineStart), added: text };
+}
+
+function lineIndent(source, offset) {
+  const start = source.lastIndexOf('\n', offset) + 1;
+  return /^[ \t]*/.exec(source.slice(start, start + 64))[0];
 }

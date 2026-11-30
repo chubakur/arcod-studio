@@ -42,8 +42,12 @@ const RAIL_TITLE = { 5: 'capabilities', 6: 'infrastructure', 7: 'types' };
 
 export function layoutGraph(graph, opts = {}) {
   const refs = opts.refs === true;
+  // Kinds the caller asked not to draw. A hidden node is not deleted from the
+  // model — it is absent from the picture, and every edge into it goes with it,
+  // so the lanes close up instead of leaving holes.
+  const hide = opts.hide instanceof Set ? opts.hide : new Set(opts.hide ?? []);
   const nodes = graph.nodes
-    .filter((node) => refs || !RAILED.has(node.kind))
+    .filter((node) => (refs || !RAILED.has(node.kind)) && !hide.has(node.kind))
     .map((node) => ({ ...node, column: COLUMN[node.kind] ?? 6 }));
   const lanes = [];
   const laneIndex = new Map();

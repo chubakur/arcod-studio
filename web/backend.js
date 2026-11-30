@@ -55,5 +55,7 @@ function createServerBackend() {
     addOp: (request) => post('api/add-op', request),
     deleteOp: (request) => post('api/delete-op', request),
     addService: (request) => post('api/add-service', request),
+    editType: (request) => post('api/edit-type', request),
+    addRule: (request) => post('api/add-rule', request),
   };
 }

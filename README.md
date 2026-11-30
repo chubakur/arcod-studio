@@ -139,7 +139,19 @@ name is refused before the file is touched.
 it compiles — after the last service, not at the end of the file: environments
 belong below the services.
 
-Not editable yet, on purpose: types, invariants, and `pre`/`post` clauses. A
+A **type** is edited by its own range: the compiler gives the definition after
+`type X =` a `Loc`, so the inspector replaces exactly that and nothing else —
+records, generics and unions included. One exception, on purpose: if the
+definition has comments inside it, the field is shown read-only and says why. A
+whole-range replace would swallow them, and a silently lost comment is worse
+than a field you cannot change here.
+
+A **rule** is one line inside `rules { }`, so adding one is an insert before the
+block's closing brace at the indent of the rule above — the same shape as adding
+an operation. The checker has an opinion (`A054: unique Task.nope does not name a
+field of a record type`), and a rule it rejects is reverted like everything else.
+
+Not editable yet, on purpose: invariants and `pre`/`post` clauses. A
 half-editable inspector that quietly drops a clause is worse than a viewer.
 
 ## What is on the canvas
@@ -192,10 +204,23 @@ does not send an edge across the whole picture.
 
 ## What the canvas deliberately does not do
 
-Types, enums, invariants, `pre`/`post` clauses and `atomic` blocks live in the
-inspector, not on the canvas. They are the part of a spec that does not survive
-being drawn as a picture, and pretending otherwise produces a pretty graph that
-fails `arcod check`.
+Invariants, `pre`/`post` clauses and `atomic` blocks live in the inspector, not
+on the canvas. They are the part of a spec that does not survive being drawn as a
+picture, and pretending otherwise produces a pretty graph that fails
+`arcod check`.
+
+## The online build
+
+`https://chubakur.github.io/arcod-studio/` is the same studio with the compiler
+**inside the page**: `scripts/build-site.mjs` copies `web/` and `src/` into
+`docs/`, vendors the arcod parser and checker, and inlines one spec so the first
+paint needs no request. There is no server, so `web/static-backend.mjs` answers
+the same calls in the tab — parse, splice, check, keep or revert — and a "save"
+is a download. `open` loads an `.arc` from your disk, `share` puts the whole
+spec in the link.
+
+Pages serves `main:/docs`, so a change reaches the site when `docs/` is rebuilt
+and pushed: `node scripts/build-site.mjs && git add docs && git commit`.
 
 ## Checks
 

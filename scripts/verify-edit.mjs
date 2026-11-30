@@ -136,6 +136,28 @@ try {
   check('the service block is in the file', withService.includes('service StudioProbe : http {'));
   check('it compiles with a ping operation', withService.includes('public op ping() -> string {'));
   check('the duplicate is refused', (await post2('/api/add-service', { name: 'StudioProbe' })).status === 400);
+
+  // ---- a type definition, and a rule that the checker actually judges
+  const beforeType = readFileSync(specFile, 'utf8');
+  const typeNode = graph.nodes.find((n) => n.kind === 'type' && n.details?.definition && !n.details.definition.includes('//'));
+  const retyped = await post2('/api/edit-type', { nodeId: typeNode.id, value: 'string' });
+  const afterType = readFileSync(specFile, 'utf8');
+  check('a type definition can be rewritten', retyped.status === 200 && retyped.body.ok === true, retyped.body.error);
+  check('the type line changed, nothing else', diffLines(beforeType, afterType).length === 1);
+  const guarded = await post2('/api/edit-type', {
+    nodeId: (graph.nodes.find((n) => n.kind === 'type' && (n.details?.definition ?? '').includes('//')) ?? {}).id ?? 'type:none',
+    value: 'uuid',
+  });
+  check('a definition with comments is refused instead of flattened', guarded.status === 400, guarded.body.error);
+
+  const ruled = await post2('/api/add-rule', { serviceName: service.label, rule: 'unique Task.priority' });
+  const withRule = readFileSync(specFile, 'utf8');
+  check('a rule is added inside rules { }', ruled.status === 200 && ruled.body.ok === true, ruled.body.error);
+  check('the rule is on its own indented line', /\n {4}unique Task\.priority\n/.test(withRule));
+  check(
+    'a rule the checker rejects is reverted',
+    (await post2('/api/add-rule', { serviceName: service.label, rule: 'unique Task.nope' })).status === 422,
+  );
 } catch (error) {
   check('harness', false, error.message);
 } finally {
