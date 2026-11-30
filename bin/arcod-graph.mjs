@@ -486,7 +486,12 @@ if (flags.serve) {
       res.writeHead(404).end('not found: ' + rel);
       return;
     }
-    res.writeHead(200, { 'content-type': types[extname(file)] ?? 'application/octet-stream' });
+    // No caching: this is a development viewer, and a stale app.js after an
+    // update looks exactly like a broken click handler.
+    res.writeHead(200, {
+      'content-type': types[extname(file)] ?? 'application/octet-stream',
+      'cache-control': 'no-store, must-revalidate',
+    });
     res.end(readFileSync(file));
   });
   server.listen(port, '127.0.0.1', () => {

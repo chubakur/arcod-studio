@@ -218,8 +218,20 @@ function wire() {
 
   stage.addEventListener('pointerdown', (event) => {
     if (event.button !== 0) return;
+    // setPointerCapture retargets every later pointer event to the stage, so the
+    // node under the cursor has to be recorded now: by pointerup the target is
+    // already the stage, and every click would look like a click on empty canvas.
+    const hit = event.target.closest ? event.target.closest('[data-node]') : null;
     stage.setPointerCapture(event.pointerId);
-    state.drag = { id: event.pointerId, x: event.clientX, y: event.clientY, ox: state.view.x, oy: state.view.y, moved: false };
+    state.drag = {
+      id: event.pointerId,
+      x: event.clientX,
+      y: event.clientY,
+      ox: state.view.x,
+      oy: state.view.y,
+      moved: false,
+      hit: hit ? hit.getAttribute('data-node') : null,
+    };
     stage.classList.add('dragging');
   });
 
@@ -239,8 +251,9 @@ function wire() {
     stage.classList.remove('dragging');
     state.drag = null;
     if (!drag || drag.moved) return;
-    const node = event.target.closest ? event.target.closest('[data-node]') : null;
-    if (node) select(node.getAttribute('data-node'));
+    // The drag started on a node: that node is the click, whatever the pointer
+    // capture did to the event target. A drag that moved is a pan, not a click.
+    if (drag.hit) select(drag.hit);
     else clearSelection();
   });
 
