@@ -9,6 +9,42 @@ it runs `arcod ast`, projects the AST into nodes and edges, and lays it out.
 Edit the spec in VS Code, rerun, and the canvas is correct again. That is the
 whole point — a viewer on top of a compiler, not a compiler on top of a viewer.
 
+## Online: the compiler in the tab
+
+**https://chubakur.github.io/arcod-studio/** — the same studio, no server.
+
+GitHub Pages cannot run a process, so the page runs the compiler itself: the
+parser and the checker are vendored as ES modules, and every edit goes through
+the same transaction — splice, `arcod check`, keep or revert. A rejected edit
+shows the same diagnostic it would show locally:
+
+```
+arcod check rejected the change — A081: example create_then_move:
+create is not an operation of TaskBoard
+```
+
+What changes without a server:
+
+| | server (`--serve`) | Pages |
+| --- | --- | --- |
+| source of truth | the `.arc` file on disk | the text in the tab |
+| saving | write, check, revert | download the `.arc` |
+| impl files | checked | not visible, so W018 is not reported |
+| samples | any path | the six bundled specs |
+
+Rebuild the site with:
+
+```bash
+node scripts/vendor-arcod.mjs   # dist of ../arcod -> web/vendor/arcod (once per compiler change)
+node scripts/build-site.mjs     # -> docs/
+```
+
+The vendored compiler is 36 modules and ~900 kB of source, which is a fair trade
+for not shipping a second implementation of the language. The browser shims for
+`fs`, `crypto`, `path` and friends are in `scripts/shims/`: `sha256` is real
+(checked against `node:crypto`), everything else throws when a caller actually
+needs the operating system instead of quietly returning nothing.
+
 ## Run
 
 ```bash

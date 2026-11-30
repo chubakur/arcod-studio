@@ -1,0 +1,251 @@
+export const CAPABILITIES = {
+    kv: {
+        effects: {
+            get: 'load(id: string) -> { b: string, h: string | null } | null',
+            set: 'save(id: string, record: { b: string, h: string | null }) -> void',
+            del: 'del(id: string) -> void',
+            has: 'has(id: string) -> boolean',
+            takeIf: 'takeIf(id: string, record) -> boolean',
+            seen: 'seen(id: string) -> boolean',
+            scan: 'scan() -> list<{ id: string, b: any }>',
+            insert: 'insert(entity: string, record: any) -> any',
+            fetch: 'fetch(entity: string, id: string) -> any | null',
+            update: 'update(entity: string, id: string, patch: any, guard?: any) -> any',
+            updateWhere: 'updateWhere(entity: string, where: any, patch: any) -> { updated: int, record: any | null }',
+            remove: 'remove(entity: string, id: string) -> bool',
+            find: 'find(entity: string, query: { where?: any, order?: string, limit?: int, cursor?: string }) -> { items: list<any>, next: string | null }',
+            count: 'count(entity: string, query: { where?: any }) -> int',
+            aggregate: 'aggregate(entity: string, query: { field: string, op: string, where?: any }) -> number | null',
+            incr: 'incr(entity: string, id: string, field: string, by: number) -> number',
+        },
+        short: {
+            get: 'load(id) -> {b,h}|null',
+            set: 'save(id, {b,h})',
+            del: 'del(id)',
+            has: 'has(id) -> bool',
+            takeIf: 'takeIf(id, record) -> bool',
+            seen: 'seen(id) -> bool',
+            scan: 'scan() -> list<{id,b}>',
+            insert: 'insert(entity, record)',
+            fetch: 'fetch(entity, id) -> record|null',
+            update: 'update(entity, id, patch, {if})',
+            updateWhere: 'updateWhere(entity, where, patch) -> {updated, record}',
+            remove: 'remove(entity, id) -> bool',
+            find: 'find(entity, {where,order,limit,cursor})',
+            count: 'count(entity, {where}) -> int',
+            aggregate: 'aggregate(entity, {field,op,where}) -> num|null',
+            incr: 'incr(entity, id, field, by) -> num',
+        },
+        notes: 'has tells whether the message still exists; seen tells whether it was already consumed. takeIf deletes only when the stored value equals expected. update(entity, id, patch, { if: { version: 3 } }) writes only while the stored record still holds the named values and answers Conflict (409) otherwise; without the fourth argument it is the unconditional read-modify-write. updateWhere is the same guard with arithmetic steps and a count instead of a 409. incr(entity, id, field, by) adds to one numeric field in a single store step, so two racing writers never lose a step; a missing record is NotFound and a non-numeric field or step is Invalid.',
+    },
+    identity: {
+        effects: {
+            actor: 'actor() -> { id: string, name: string, admin: boolean } | null',
+            users: 'users() -> list<{ id: string, name: string }>',
+        },
+        short: {
+            actor: 'actor() -> {id,name,admin}|null',
+            users: 'users() -> list<{id,name}>',
+        },
+        notes: 'Tokens are verified against the provider JWKS; roles come from the token.',
+    },
+    blob: {
+        effects: {
+            put: 'blobPut(id: string, value: string, type: string?) -> void',
+            get: 'blobGet(id: string) -> string | null',
+            // Binary payloads travel byte-for-byte (B79): a base64 string cost 33%
+            // and every consumer decoded it again. The string pair stays for text.
+            putBytes: 'blobPutBytes(id: string, value: bytes, type: string?) -> void',
+            getBytes: 'blobGetBytes(id: string) -> bytes | null',
+            del: 'blobDelete(id: string) -> void',
+        },
+        short: {
+            put: 'blobPut(id, value)',
+            get: 'blobGet(id) -> string|null',
+            putBytes: 'blobPutBytes(id, bytes)',
+            getBytes: 'blobGetBytes(id) -> bytes|null',
+            del: 'blobDelete(id)',
+        },
+        notes: 'Objects, not rows. The adapter owns bucket and naming.',
+    },
+    // One call, no conversation state: history belongs to the service, the
+    // provider only turns messages into a reply. Local and cloud models expose
+    // the same contract, so a body never names a vendor.
+    llm: {
+        effects: {
+            chat: 'chat(messages: list<{ role: string, content: string }>, system: string | null, tools: list<{ name: string, description: string?, parameters: any }>?) -> { content: string, model: string, usage: { prompt: int, completion: int, total: int }, toolCalls: list<{ id: string, name: string, arguments: any }> }',
+            model: 'model() -> string',
+            embed: 'embed(texts: list<string>) -> list<list<float>>',
+        },
+        short: {
+            chat: 'chat(messages, system, tools?) -> {content,model,usage,toolCalls}',
+            model: 'model() -> string',
+            embed: 'embed(texts) -> list<list<float>>',
+        },
+        notes: 'messages are {role: user|assistant|system, content}. tools is the allow-list the model may ask for (name, description, JSON-schema parameters); a reply that asks carries toolCalls [{id, name, arguments}] and content is "" when the model sent no prose. embed turns texts into vectors through the same endpoint (LLM_EMBED_MODEL or LLM_MODEL). The adapter owns the wire format; the body never sees a vendor.',
+    },
+    // Outbound HTTP to one declared host. The binding names the base URL, the
+    // effect names the path: a body can ask for /v1/send, never for another host,
+    // so an allow-list is the environment, not a string the body carries.
+    endpoint: {
+        effects: {
+            call: 'call(alias: string, method: string, path: string, body: string | null, headers: any) -> { status: int, body: string }',
+        },
+        short: {
+            call: 'call(alias, method, path, body?, headers?) -> {status, body}',
+        },
+        notes: 'Outbound HTTP through the bound endpoint provider. The bind carries the base URL (endpoint(url: "https://api.example.com")), so the body chooses only the path and headers; a non-2xx answer is a value { status, body }, not an exception. An absolute URL or a //host path is Forbidden before the request leaves.',
+    },
+    // Same record contract as kv, different provider: the body cannot tell
+    // whether the row lives in Redis or MySQL.
+    sql: {
+        effects: {
+            get: 'load(id: string) -> { b: string, h: string | null } | null',
+            set: 'save(id: string, record: { b: string, h: string | null }) -> void',
+            del: 'del(id: string) -> void',
+            has: 'has(id: string) -> boolean',
+            takeIf: 'takeIf(id: string, record) -> boolean',
+            seen: 'seen(id: string) -> boolean',
+            scan: 'scan() -> list<{ id: string, b: any }>',
+            insert: 'insert(entity: string, record: any) -> any',
+            fetch: 'fetch(entity: string, id: string) -> any | null',
+            update: 'update(entity: string, id: string, patch: any, guard?: any) -> any',
+            updateWhere: 'updateWhere(entity: string, where: any, patch: any) -> { updated: int, record: any | null }',
+            remove: 'remove(entity: string, id: string) -> bool',
+            find: 'find(entity: string, query: { where?: any, order?: string, limit?: int, cursor?: string }) -> { items: list<any>, next: string | null }',
+            count: 'count(entity: string, query: { where?: any }) -> int',
+            aggregate: 'aggregate(entity: string, query: { field: string, op: string, where?: any }) -> number | null',
+            incr: 'incr(entity: string, id: string, field: string, by: number) -> number',
+        },
+        short: {
+            get: 'load(id) -> {b,h}|null',
+            set: 'save(id, {b,h})',
+            del: 'del(id)',
+            has: 'has(id) -> bool',
+            takeIf: 'takeIf(id, record) -> bool',
+            seen: 'seen(id) -> bool',
+            scan: 'scan() -> list<{id,b}>',
+            insert: 'insert(entity, record)',
+            fetch: 'fetch(entity, id) -> record|null',
+            update: 'update(entity, id, patch, {if})',
+            updateWhere: 'updateWhere(entity, where, patch) -> {updated, record}',
+            remove: 'remove(entity, id) -> bool',
+            find: 'find(entity, {where,order,limit,cursor})',
+            count: 'count(entity, {where}) -> int',
+            aggregate: 'aggregate(entity, {field,op,where}) -> num|null',
+            incr: 'incr(entity, id, field, by) -> num',
+        },
+        notes: 'Rows, not keys. The adapter owns the table and TTL. update(entity, id, patch, { if: { version: 3 } }) re-reads the row under a lease and writes it only while it still holds the named values; a stale precondition is Conflict (409) and the row is untouched. updateWhere is the same guard with arithmetic steps and a count instead of a 409. incr(entity, id, field, by) is one UPDATE with field = field + ?, so two racing writers never lose a step; a missing row is NotFound and a non-numeric field is Invalid.',
+    },
+    // Server-to-client events. The body publishes, the page subscribes; the
+    // provider is the transport, so a body never names a protocol or a broker.
+    stream: {
+        effects: {
+            publish: 'publish(topic: string, message: any) -> number',
+        },
+        short: {
+            publish: 'publish(topic, msg) -> n',
+        },
+        notes: 'topic is a plain string chosen by the body, e.g. "room:" + code. Returns how many clients received it; 0 means nobody is listening, which is not an error. With a redis binding every replica receives every event, so websocket clients may sit on any replica.',
+    },
+    // Reliable asynchronous handoff between operations. The body only
+    // publishes; consumers are declared in the model — `job ... { on: alias.topic }`
+    // — and the runtime owns the lifecycle: start, stop, graceful shutdown,
+    // retry with a dead letter. None of that is body code.
+    queue: {
+        effects: {
+            publish: 'publish(topic: string, message: any) -> boolean',
+            publishLater: 'publishLater(topic: string, message: any, delaySeconds: int) -> boolean',
+            cancel: 'cancelJob(topic: string, id: string) -> boolean',
+            dead: 'dead(topic: string) -> list<{ payload: any, attempts: number, lastError: string }>',
+            drop: 'drop(topic: string, payload: any) -> boolean',
+        },
+        short: {
+            publish: 'publish(topic, msg) -> bool',
+            publishLater: 'publishLater(topic, msg, delaySeconds) -> bool',
+            cancel: 'cancelJob(topic, id) -> bool',
+            dead: 'dead(topic) -> list',
+            drop: 'drop(topic, payload) -> bool',
+        },
+        notes: 'Returns true when the broker accepted the message. Delivery to the consumer is at-least-once: a failed body (exception or { error }) is retried up to the job retry count, then moved to the dead letter queue, where dead(topic) reads it; drop(topic, payload) takes the first entry carrying that payload out of the list (false when there is none), so a replayed message does not stay there forever. publishLater(topic, message, delaySeconds) is the same publish with a due time: the message lands in the topic only when the delay has passed, and the consumer makes it arrive without any timer in the service — there is no scheduler, so a topic nobody consumes holds its delayed messages. The count is whole seconds, 0 publishes right away. The publish stamps an id on the message; inside a job body that id is io.messageId, and io.signal is the AbortSignal of that message — both exist only in a job, an operation sees null for each. An operation cancels a running job by the id it published: effect cancel calls cancelJob(topic, id), which raises the broker flag; the consumer aborts io.signal, so a body hands it to io.remote(..., { signal: io.signal }). A cancelled message is acked: no retry, no dead letter.',
+    },
+    ids: {
+        effects: {
+            new: 'new() -> string',
+        },
+        short: { new: 'new() -> id' },
+        notes: 'Returns a v4 uuid.',
+    },
+    hash: {
+        effects: {
+            hash: 'hash(password: string) -> string',
+            verify: 'verify(password: string, hash: string) -> boolean',
+        },
+        short: { hash: 'hash(password)', verify: 'verify(password, hash) -> bool' },
+        notes: 'hash returns a salted scrypt record; verify compares in constant time.',
+    },
+    // Analytical writes land in a column store, not in the record store: the
+    // typed select groups and aggregates by the columns of a declared type, and
+    // the body never writes SQL unless it asks for the raw escape hatch (B95).
+    // The surface is declared ahead of the driver: the plan is B95.1 → B95.3,
+    // and until the adapter exists the provider carries noRuntime, so check
+    // refuses a service that tries to use it (A083) instead of generating calls
+    // that write nowhere.
+    olap: {
+        effects: {
+            append: 'olapAppend(entity: string, record: any) -> void',
+            select: 'olapSelect(entity: string, query: { where?: any, groupBy?: list<string>, metrics?: list<{ name: string, op: string, field: string, distinct?: boolean }>, order?: string, limit?: int }) -> list<any>',
+            sql: 'olapSql(sql: string, params?: any) -> list<any>',
+        },
+        short: {
+            append: 'olapAppend(entity, record)',
+            select: 'olapSelect(entity, {where,groupBy,metrics,order,limit})',
+            sql: 'olapSql(sql, params) -> list',
+        },
+        notes: 'append writes one row and is at-least-once: a retried job may write it twice, so a count that must not inflate uses distinct on the id. select is typed — groupBy, metrics (sum/count/avg/min/max) and order are checked against the declared columns. sql is the raw escape hatch: SELECT/WITH only, one statement, values through params, never string interpolation.',
+    },
+    // One letter per call. The provider owns the transport (a dev Mailpit or a
+    // production SMTP relay), the body owns the letter itself; no templates,
+    // attachments or bounce webhooks in v1 (B96). A bad address is Invalid, a
+    // dead relay is Unavailable — the job retries and dead-letters, so a body
+    // checks a status instead of listening for a bounce.
+    mail: {
+        effects: {
+            send: 'mailSend(message: { from: string, to: string, subject: string, text: string }) -> void',
+        },
+        short: {
+            send: 'mailSend({from,to,subject,text})',
+        },
+        notes: 'send delivers one plain-text letter through the bound transport. from must be an address the relay accepts; to is one address (v1 has no cc/bcc). A malformed address is Invalid before the socket opens; a refused or dropped connection is Unavailable. Delivery is at-most-once per call: a retried job resends, so an op that must not write twice checks the status it stored first.',
+    },
+};
+export function capabilityFor(name) {
+    const key = name.includes('.') ? name.split('.').pop() : name;
+    // hasOwn first: the key comes from a `use capability` clause, and a name
+    // like toString would otherwise answer a prototype member.
+    return Object.hasOwn(CAPABILITIES, key) ? CAPABILITIES[key] : null;
+}
+// The model names a capability, never a provider. kv and sql expose the same
+// record contract, so bodies do not change when the environment swaps Redis
+// for MySQL.
+export function storageKind(svc) {
+    for (const use of svc.uses) {
+        if (use.capability === 'kv' || use.capability.endsWith('.kv'))
+            return 'kv';
+        if (use.capability === 'sql' || use.capability.endsWith('.sql'))
+            return 'sql';
+    }
+    return null;
+}
+export function storageUse(svc) {
+    return svc.uses.find((use) => use.capability === 'kv' || use.capability.endsWith('.kv')
+        || use.capability === 'sql' || use.capability.endsWith('.sql')) ?? null;
+}
+export function signatureFor(alias, op) {
+    const spec = capabilityFor(alias);
+    return spec?.effects[op] ?? null;
+}
+export function shortFor(alias, op) {
+    const spec = capabilityFor(alias);
+    return spec?.short[op] ?? spec?.effects[op] ?? null;
+}

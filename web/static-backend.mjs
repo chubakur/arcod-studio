@@ -1,0 +1,268 @@
+// A backend that lives in the tab. The compiler, the projection, the layout and
+// the edit splices are all plain ES modules, so the same code the server runs can
+// run here: parse, check, project, splice, check again, keep or revert.
+//
+// What it cannot do is what GitHub Pages cannot do: read impl files, write to
+// disk, or run a process. So a check here is a spec-only check, and a save is a
+// download.
+
+import { parse } from './vendor/arcod/parser.js';
+import { check } from './vendor/arcod/check.js';
+import { buildGraph } from '../src/graph.mjs';
+import { layoutGraph } from '../src/layout.mjs';
+import {
+  addOperation,
+  addService,
+  applyEdit,
+  deleteOperation,
+  isEditable,
+  renameOperation,
+  spliceModule,
+} from '../src/edit.mjs';
+
+// W018 says "this operation has no body"; in a browser there are no impl files
+// to look at, so it would fire on every templated operation and mean nothing.
+const BROWSER_BLIND = new Set(['W018']);
+
+export function createStaticBackend({ source, name = 'main.arc' }) {
+  let text = String(source ?? '');
+  let fileName = name;
+  const listeners = new Set();
+
+  const currentAst = () => {
+    const ast = parse(text, fileName);
+    ast.diagnostics = runCheck(ast);
+    return ast;
+  };
+
+  function runCheck(ast) {
+    try {
+      return check(ast, { impl: undefined }).filter((diag) => !BROWSER_BLIND.has(diag.code));
+    } catch (error) {
+      return [
+        {
+          severity: 'error',
+          code: 'A000',
+          file: fileName,
+          range: { line: 1, col: 1 },
+          message: 'the checker failed in the browser: ' + error.message,
+        },
+      ];
+    }
+  }
+
+  function payloadFor(env, refs) {
+    const ast = currentAst();
+    const graph = buildGraph(ast, { types: true, env: env === 'all' ? undefined : env });
+    let useRefs = refs;
+    if (refs === 'auto') useRefs = layoutGraph(graph, { refs: false }).edges.length === 0;
+    const layout = layoutGraph(graph, { refs: useRefs });
+    return {
+      generatedAt: new Date().toISOString(),
+      spec: fileName,
+      env,
+      refs: useRefs,
+      environments: (ast.environments ?? []).map((e) => e.name),
+      module: graph.module,
+      nodes: graph.nodes,
+      edges: graph.edges,
+      groups: graph.groups,
+      diagnostics: graph.diagnostics,
+      layout: {
+        width: layout.width,
+        height: layout.height,
+        nodes: layout.nodes.map((n) => ({ id: n.id, x: n.x, y: n.y, w: n.w, h: n.h })),
+        groups: layout.groups,
+      },
+      files: [{ path: fileName, text }],
+    };
+  }
+
+  const lookup = (ast, nodeId) => {
+    const match = /^(op|job):([^.]+)\.(.+)$/.exec(nodeId ?? '');
+    if (!match) return null;
+    const service = (ast.services ?? []).find((s) => s.name === match[2]);
+    const member = (service?.contract ?? []).find((m) => m.name === match[3]);
+    return service && member ? { service, member } : null;
+  };
+
+  // The same three-step transaction as the server: splice, check, revert.
+  function commit(next, env, extra) {
+    const previous = text;
+    let diagnostics;
+    try {
+      const ast = parse(next, fileName);
+      diagnostics = runCheck(ast);
+    } catch (error) {
+      return {
+        status: 422,
+        body: { ok: false, reverted: true, error: 'the edit does not parse — ' + error.message },
+      };
+    }
+    const errors = diagnostics.filter((d) => d.severity === 'error');
+    if (errors.length > 0) {
+      text = previous;
+      return {
+        status: 422,
+        body: {
+          ok: false,
+          reverted: true,
+          error: 'arcod check rejected the change — ' + errors[0].code + ': ' + errors[0].message,
+          diagnostics: errors,
+        },
+      };
+    }
+    text = next;
+    emit();
+    return { status: 200, body: { ok: true, changed: true, diagnostics, payload: payloadFor(env ?? 'all'), ...extra } };
+  }
+
+  function emit() {
+    for (const listener of listeners) listener(text);
+  }
+
+  const fail = (message) => ({ status: 400, body: { ok: false, error: message } });
+
+  const raw = {
+    mode: 'static',
+    subscribe(listener) {
+      listeners.add(listener);
+      return () => listeners.delete(listener);
+    },
+    load(env, refs) {
+      return Promise.resolve(payloadFor(env ?? 'all', refs === undefined ? 'auto' : refs));
+    },
+    edit(request) {
+      const { nodeId, field, value, env } = request ?? {};
+      if (!nodeId || !field) return Promise.resolve(fail('nodeId and field are required'));
+      if (!isEditable(field)) return Promise.resolve(fail('field "' + field + '" is not editable yet'));
+      let ast;
+      try {
+        ast = currentAst();
+      } catch (error) {
+        return Promise.resolve({ status: 500, body: { ok: false, error: 'the spec does not parse: ' + error.message } });
+      }
+      const hit = lookup(ast, nodeId);
+      if (!hit) return Promise.resolve({ status: 404, body: { ok: false, error: 'no such operation: ' + nodeId } });
+      const opText = text.slice(hit.member.loc.offset, hit.member.loc.end);
+      let edited;
+      try {
+        edited = applyEdit(opText, field, value);
+      } catch (error) {
+        return Promise.resolve(fail(error.message));
+      }
+      if (!edited.changed) {
+        return Promise.resolve({ status: 200, body: { ok: true, changed: false, payload: payloadFor(env ?? 'all') } });
+      }
+      const result = commit(spliceModule(text, hit.member.loc, edited.text), env, {
+        before: edited.before,
+        after: edited.after,
+      });
+      return Promise.resolve(result);
+    },
+    rename(request) {
+      const { nodeId, name, env } = request ?? {};
+      let ast;
+      try {
+        ast = currentAst();
+      } catch (error) {
+        return Promise.resolve({ status: 500, body: { ok: false, error: 'the spec does not parse: ' + error.message } });
+      }
+      const hit = lookup(ast, nodeId);
+      if (!hit) return Promise.resolve({ status: 404, body: { ok: false, error: 'no such operation: ' + nodeId } });
+      let renamed;
+      try {
+        renamed = renameOperation(text, hit.service, hit.member, name);
+      } catch (error) {
+        return Promise.resolve(fail(error.message));
+      }
+      if (!renamed.changed) {
+        return Promise.resolve({ status: 200, body: { ok: true, changed: false, payload: payloadFor(env ?? 'all') } });
+      }
+      const kind = /^(job|op):/.exec(nodeId)[1];
+      const result = commit(renamed.text, env, {
+        renamed: { from: nodeId, to: kind + ':' + hit.service.name + '.' + renamed.to },
+      });
+      return Promise.resolve(result);
+    },
+    addOp(request) {
+      const { serviceName, name, route, returns, env } = request ?? {};
+      let ast;
+      try {
+        ast = currentAst();
+      } catch (error) {
+        return Promise.resolve({ status: 500, body: { ok: false, error: 'the spec does not parse: ' + error.message } });
+      }
+      const service = (ast.services ?? []).find((s) => s.name === serviceName);
+      if (!service) return Promise.resolve({ status: 404, body: { ok: false, error: 'no such service: ' + serviceName } });
+      let addition;
+      try {
+        addition = addOperation(text, service, { name, route, returns });
+      } catch (error) {
+        return Promise.resolve(fail(error.message));
+      }
+      const result = commit(addition.text, env, { added: addition.added });
+      return Promise.resolve(result);
+    },
+    deleteOp(request) {
+      const { nodeId, env } = request ?? {};
+      let ast;
+      try {
+        ast = currentAst();
+      } catch (error) {
+        return Promise.resolve({ status: 500, body: { ok: false, error: 'the spec does not parse: ' + error.message } });
+      }
+      const hit = lookup(ast, nodeId);
+      if (!hit) return Promise.resolve({ status: 404, body: { ok: false, error: 'no such operation: ' + nodeId } });
+      let removal;
+      try {
+        removal = deleteOperation(text, hit.member);
+      } catch (error) {
+        return Promise.resolve(fail(error.message));
+      }
+      const result = commit(removal.text, env, { removed: nodeId });
+      return Promise.resolve(result);
+    },
+    addService(request) {
+      const { name, route, env } = request ?? {};
+      let ast;
+      try {
+        ast = currentAst();
+      } catch (error) {
+        return Promise.resolve({ status: 500, body: { ok: false, error: 'the spec does not parse: ' + error.message } });
+      }
+      let addition;
+      try {
+        addition = addService(text, ast, { name, route });
+      } catch (error) {
+        return Promise.resolve(fail(error.message));
+      }
+      const result = commit(addition.text, env, { added: addition.added });
+      return Promise.resolve(result);
+    },
+    setSource(next, nextName) {
+      text = String(next ?? '');
+      if (nextName) fileName = nextName;
+      emit();
+      return payloadFor('all', 'auto');
+    },
+  };
+
+  // The server answers with the body; a fetch caller only ever sees the body. Do
+  // the same here so the canvas cannot tell which backend it is talking to.
+  const unwrap = (fn) => (request) => Promise.resolve(fn(request)).then((result) => result?.body ?? result);
+
+  const backend = {
+    ...raw,
+    edit: unwrap(raw.edit),
+    rename: unwrap(raw.rename),
+    addOp: unwrap(raw.addOp),
+    deleteOp: unwrap(raw.deleteOp),
+    addService: unwrap(raw.addService),
+  };
+  // A spread copies a getter's value, not the getter: the text has to be read
+  // live or the canvas would keep rendering the spec it started with.
+  Object.defineProperty(backend, 'text', { get: () => text, enumerable: true });
+  Object.defineProperty(backend, 'name', { get: () => fileName, enumerable: true });
+  return backend;
+}

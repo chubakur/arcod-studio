@@ -1,0 +1,1147 @@
+// arcod studio — a read-only projection of an .arc module.
+// Nothing here writes to the spec: the canvas is rebuilt from the compiler's AST
+// on every run, so the text stays the only source of truth.
+
+import { renderSvg, colorFor, edgeColor, kindLabel } from '../src/svg.mjs';
+import { createBackend } from './backend.js';
+
+const state = {
+  data: null,
+  graph: null,
+  layout: null,
+  view: { x: 0, y: 0, k: 1 },
+  selected: null,
+  query: '',
+  refs: false,
+  env: 'all',
+  svg: null,
+  nodeEls: new Map(),
+  drag: null,
+};
+
+const $ = (sel) => document.querySelector(sel);
+
+init();
+
+async function init() {
+  let data;
+  state.backend = await createBackend();
+  try {
+    // ?env=prod makes a link shareable; the value is validated by the server.
+    const search = new URLSearchParams(location.search);
+    const refsParam = search.get('refs');
+    state.refs = refsParam === 'all';
+    const wanted = search.get('env') ?? '';
+    // No ?refs= means "let the server decide": a module with no flow at all is
+    // drawn with its references, because an empty canvas helps nobody.
+    data = await loadGraph(wanted, refsParam == null ? undefined : refsParam === 'all');
+  } catch (error) {
+    banner('Cannot load /graph.json — start the viewer with "arcod-graph <spec> --serve". (' + error.message + ')');
+    return;
+  }
+  state.data = data;
+  fillEnvironments(data);
+  applyPayload(data);
+  wire();
+  fit();
+
+  if (state.backend.mode === 'static') initStatic();
+  else document.documentElement.classList.add('static');
+
+  const hash = new URLSearchParams(location.hash.slice(1));
+  const node = hash.get('n');
+  if (node && state.nodeEls.has(node)) select(node);
+}
+
+// refs: true / false is an explicit choice, undefined is "let the server pick".
+function loadGraph(env, refs) {
+  return state.backend.load(env, refs);
+}
+
+function fillEnvironments(data) {
+  const select = $('#env');
+  const envs = data.environments ?? [];
+  select.innerHTML = '';
+  if (envs.length === 0) {
+    select.parentElement.style.display = 'none';
+    return;
+  }
+  select.parentElement.style.display = '';
+  const all = document.createElement('option');
+  all.value = 'all';
+  all.textContent = 'all';
+  select.appendChild(all);
+  for (const name of envs) {
+    const option = document.createElement('option');
+    option.value = name;
+    option.textContent = name;
+    select.appendChild(option);
+  }
+  select.value = data.env ?? 'all';
+}
+
+function applyPayload(data) {
+  state.data = data;
+  state.env = data.env ?? 'all';
+  state.refs = data.refs === true;
+  const refsButton = $('#refs');
+  refsButton.classList.toggle('on', state.refs);
+  refsButton.title = state.refs
+    ? 'hide the reference layer: capabilities, providers, types'
+    : 'draw capabilities, providers and types (r)';
+  $('#module').textContent = data.module.name + (data.module.version ? ' ' + data.module.version : '');
+  const where = shortPath(data.spec) + (data.module.meta && data.module.meta.owner ? ' · ' + data.module.meta.owner : '');
+  $('#spec').textContent = where;
+  // Count what is actually on the canvas, not what the module holds: with the
+  // reference layer off, "66 nodes" over 43 boxes is a lie the eye notices.
+  const drawnNodes = data.layout.nodes.length;
+  const drawnEdges = countEdges(data);
+  const hidden = data.nodes.length - drawnNodes;
+  $('#counts').innerHTML =
+    '<span><b>' +
+    drawnNodes +
+    '</b>' +
+    (hidden > 0 ? '/' + data.nodes.length : '') +
+    ' nodes</span>' +
+    '<span><b>' +
+    drawnEdges +
+    '</b>' +
+    (hidden > 0 ? ' edges' : ' edges') +
+    '</span>' +
+    '<span><b>' + data.groups.length + '</b> groups</span>' +
+    (hidden > 0 ? '<span class="muted">refs hidden — press r</span>' : '');
+
+  state.graph = {
+    module: data.module,
+    nodes: data.nodes,
+    edges: data.edges,
+    groups: data.groups,
+    diagnostics: data.diagnostics,
+  };
+  state.layout = mergeLayout(data);
+
+  legend();
+  paint();
+
+  if (data.diagnostics.length > 0) {
+    const first = data.diagnostics[0];
+    banner(
+      data.diagnostics.length +
+        ' diagnostic' +
+        (data.diagnostics.length === 1 ? '' : 's') +
+        ' — ' +
+        first.code +
+        ': ' +
+        first.message,
+    );
+  } else if ($('#banner')) {
+    $('#banner').classList.remove('show');
+  }
+}
+
+function countEdges(data) {
+  const drawn = new Set(data.layout.nodes.map((n) => n.id));
+  return data.edges.filter((e) => drawn.has(e.from) && drawn.has(e.to)).length;
+}
+
+function mergeLayout(data) {
+  const byId = new Map(data.nodes.map((n) => [n.id, n]));
+  const nodes = data.layout.nodes
+    .map((p) => {
+      const node = byId.get(p.id);
+      return node ? { ...node, ...p } : null;
+    })
+    .filter(Boolean);
+  return {
+    nodes,
+    edges: data.edges,
+    groups: data.layout.groups,
+    width: data.layout.width,
+    height: data.layout.height,
+  };
+}
+
+function paint() {
+  const stage = $('#stage');
+  stage.querySelectorAll('svg').forEach((el) => el.remove());
+  stage.insertAdjacentHTML('beforeend', renderSvg(state.graph, state.layout));
+  state.svg = stage.querySelector('svg');
+  state.nodeEls = new Map();
+  state.svg.querySelectorAll('[data-node]').forEach((g) => state.nodeEls.set(g.getAttribute('data-node'), g));
+  state.svg.querySelectorAll('.edge').forEach((g) => {
+    const path = g.querySelector('path');
+    g.dataset.from = null;
+    if (path) path.style.pointerEvents = 'stroke';
+  });
+  applyView();
+  applyFilter();
+  if (state.selected && state.nodeEls.has(state.selected)) state.nodeEls.get(state.selected).classList.add('selected');
+  else if (state.selected) state.selected = null;
+}
+
+// ------------------------------------------------------------------ viewport
+function applyView() {
+  if (!state.svg) return;
+  const { x, y, k } = state.view;
+  state.svg.style.transform = 'translate(' + x + 'px,' + y + 'px) scale(' + k + ')';
+}
+
+function fit() {
+  const stage = $('#stage');
+  const rect = stage.getBoundingClientRect();
+  const { width, height } = state.layout;
+  if (!width || !height) return;
+  const k = Math.min((rect.width - 64) / width, (rect.height - 64) / height, 1.15);
+  state.view = { k, x: (rect.width - width * k) / 2, y: (rect.height - height * k) / 2 };
+  applyView();
+}
+
+function zoomAt(clientX, clientY, factor) {
+  const rect = $('#stage').getBoundingClientRect();
+  const px = clientX - rect.left;
+  const py = clientY - rect.top;
+  const from = state.view.k;
+  const to = Math.max(0.15, Math.min(3, from * factor));
+  const ratio = to / from;
+  state.view = {
+    k: to,
+    x: px - (px - state.view.x) * ratio,
+    y: py - (py - state.view.y) * ratio,
+  };
+  applyView();
+}
+
+function fitNodes(ids) {
+  const nodes = state.layout.nodes.filter((n) => ids.has(n.id));
+  if (nodes.length === 0) return;
+  const stage = $('#stage');
+  const rect = stage.getBoundingClientRect();
+  const minX = Math.min(...nodes.map((n) => n.x));
+  const minY = Math.min(...nodes.map((n) => n.y));
+  const maxX = Math.max(...nodes.map((n) => n.x + n.w));
+  const maxY = Math.max(...nodes.map((n) => n.y + n.h));
+  const w = Math.max(80, maxX - minX);
+  const h = Math.max(60, maxY - minY);
+  const k = Math.min((rect.width - 120) / w, (rect.height - 120) / h, 1.3);
+  state.view = {
+    k,
+    x: (rect.width - w * k) / 2 - minX * k,
+    y: (rect.height - h * k) / 2 - minY * k,
+  };
+  applyView();
+}
+
+// ------------------------------------------------------------------- controls
+function wire() {
+  const stage = $('#stage');
+
+  stage.addEventListener('wheel', (event) => {
+    event.preventDefault();
+    zoomAt(event.clientX, event.clientY, Math.exp(-event.deltaY * 0.0015));
+  }, { passive: false });
+
+  stage.addEventListener('pointerdown', (event) => {
+    if (event.button !== 0) return;
+    // setPointerCapture retargets every later pointer event to the stage, so the
+    // node under the cursor has to be recorded now: by pointerup the target is
+    // already the stage, and every click would look like a click on empty canvas.
+    const hit = event.target.closest ? event.target.closest('[data-node]') : null;
+    stage.setPointerCapture(event.pointerId);
+    state.drag = {
+      id: event.pointerId,
+      x: event.clientX,
+      y: event.clientY,
+      ox: state.view.x,
+      oy: state.view.y,
+      moved: false,
+      hit: hit ? hit.getAttribute('data-node') : null,
+    };
+    stage.classList.add('dragging');
+  });
+
+  stage.addEventListener('pointermove', (event) => {
+    const drag = state.drag;
+    if (!drag || drag.id !== event.pointerId) return;
+    const dx = event.clientX - drag.x;
+    const dy = event.clientY - drag.y;
+    if (Math.abs(dx) + Math.abs(dy) > 3) drag.moved = true;
+    state.view.x = drag.ox + dx;
+    state.view.y = drag.oy + dy;
+    applyView();
+  });
+
+  stage.addEventListener('pointerup', (event) => {
+    const drag = state.drag;
+    stage.classList.remove('dragging');
+    state.drag = null;
+    if (!drag || drag.moved) return;
+    // The drag started on a node: that node is the click, whatever the pointer
+    // capture did to the event target. A drag that moved is a pan, not a click.
+    if (drag.hit) select(drag.hit);
+    else clearSelection();
+  });
+
+  // Switching environment rebuilds on the server: the node set changes, so the
+  // layout must be recomputed instead of hiding nodes out of a fixed picture.
+  $('#env').addEventListener('change', async (event) => {
+    const select = event.target;
+    const value = select.value;
+    select.disabled = true;
+    try {
+      const data = await loadGraph(value);
+      state.selected = null;
+      applyPayload(data);
+      fit();
+      state.env = value;
+      syncQuery();
+    } catch (error) {
+      banner('Cannot load env "' + value + '": ' + error.message);
+    } finally {
+      select.disabled = false;
+    }
+  });
+
+  $('#new-service').addEventListener('click', () => newServicePanel());
+  $('#fit').addEventListener('click', fit);
+  $('#zoom-in').addEventListener('click', () => zoomAt(window.innerWidth / 2, window.innerHeight / 2, 1.25));
+  $('#zoom-out').addEventListener('click', () => zoomAt(window.innerWidth / 2, window.innerHeight / 2, 0.8));
+  // The reference layer is a rebuild, like env: capabilities and types take
+  // columns of their own, so hiding them has to move the lanes, not punch holes.
+  $('#refs').addEventListener('click', () => toggleRefs());
+
+  async function toggleRefs() {
+    const next = !state.refs;
+    const button = $('#refs');
+    button.disabled = true;
+    try {
+      const data = await loadGraph(state.env, next);
+      state.refs = next;
+      applyPayload(data);
+      fit();
+      syncQuery();
+    } catch (error) {
+      banner('Cannot switch the reference layer: ' + error.message);
+    } finally {
+      button.disabled = false;
+    }
+  }
+
+  const q = $('#q');
+  q.addEventListener('input', () => {
+    state.query = q.value.trim().toLowerCase();
+    applyFilter();
+  });
+  q.addEventListener('keydown', (event) => {
+    if (event.key === 'Enter') {
+      const ids = matchIds();
+      if (ids.size > 0) fitNodes(ids);
+    }
+    if (event.key === 'Escape') q.value = '';
+  });
+
+  window.addEventListener('keydown', (event) => {
+    if (event.target.tagName === 'INPUT') return;
+    if (event.key === 'f') fit();
+    if (event.key === 'r') toggleRefs();
+    if (event.key === '/') { event.preventDefault(); $('#q').focus(); }
+    if (event.key === 'Escape') clearSelection();
+  });
+
+  window.addEventListener('hashchange', () => {
+    const node = new URLSearchParams(location.hash.slice(1)).get('n');
+    if (node) select(node, { scroll: false });
+  });
+}
+
+function syncQuery() {
+  const params = new URLSearchParams();
+  if (state.env && state.env !== 'all') params.set('env', state.env);
+  if (state.refs) params.set('refs', 'all');
+  const query = params.toString() ? '?' + params.toString() : '';
+  history.replaceState(null, '', location.pathname + query + location.hash);
+}
+
+// ---------------------------------------------------------------- static build
+// GitHub Pages has no process behind the page: the compiler runs in the tab, so
+// a spec arrives as a file and leaves as a download. Nothing here has a server.
+function initStatic() {
+  document.documentElement.classList.add('static');
+
+  const select = $('#sample');
+  const samples = window.ARCOD_SAMPLES ?? [];
+  for (const sample of samples) {
+    const option = document.createElement('option');
+    option.value = sample.path;
+    option.textContent = sample.name;
+    select.appendChild(option);
+  }
+  if (samples.length === 0) select.parentElement.style.display = 'none';
+
+  select.addEventListener('change', async () => {
+    select.disabled = true;
+    try {
+      const res = await fetch(select.value, { cache: 'no-store' });
+      if (!res.ok) throw new Error('HTTP ' + res.status);
+      const text = await res.text();
+      applyPayload(state.backend.setSource(text, select.value.split('/').pop()));
+      state.selected = null;
+      clearSelection();
+      fit();
+    } catch (error) {
+      banner('Cannot load ' + select.value + ': ' + error.message);
+    } finally {
+      select.disabled = false;
+    }
+  });
+
+  $('#open-file').addEventListener('click', () => $('#file').click());
+  $('#file').addEventListener('change', async (event) => {
+    const file = event.target.files?.[0];
+    if (!file) return;
+    const text = await file.text();
+    try {
+      applyPayload(state.backend.setSource(text, file.name));
+      clearSelection();
+      fit();
+      banner(file.name + ' · in this tab only — download to keep it');
+    } catch (error) {
+      banner('Cannot open ' + file.name + ': ' + error.message);
+    }
+  });
+
+  $('#download').addEventListener('click', () => {
+    const name = (state.data && state.data.spec ? state.data.spec.split('/').pop() : 'main.arc') || 'main.arc';
+    const blob = new Blob([state.backend.text], { type: 'text/plain;charset=utf-8' });
+    const url = URL.createObjectURL(blob);
+    const link = document.createElement('a');
+    link.href = url;
+    link.download = name;
+    link.click();
+    setTimeout(() => URL.revokeObjectURL(url), 1000);
+  });
+
+  banner('Static build: the compiler runs in this tab. Edits stay here until you download the .arc file.');
+}
+
+function matchIds() {
+  const q = state.query;
+  const ids = new Set();
+  if (!q) return ids;
+  for (const node of state.graph.nodes) {
+    const hay = [node.id, node.label, node.sub, node.kind].join(' ').toLowerCase();
+    if (hay.includes(q)) ids.add(node.id);
+  }
+  return ids;
+}
+
+function applyFilter() {
+  const ids = matchIds();
+  const active = state.query !== '' && ids.size > 0;
+  for (const [id, el] of state.nodeEls) {
+    const hit = !active || ids.has(id);
+    el.classList.toggle('dim', !hit);
+    el.classList.toggle('hit', active && hit && ids.size <= 3);
+  }
+  state.svg.querySelectorAll('.edge').forEach((g) => {
+    const path = g.querySelector('path');
+    if (!path) return;
+    const d = path.getAttribute('d') || '';
+    void d;
+    g.classList.toggle('dim', active && !edgeMatches(g, ids));
+  });
+}
+
+function edgeMatches(groupEl, ids) {
+  // Edge groups carry no ids in the markup; match by geometry: an edge is a hit
+  // when a matched node's box is near one of its ends. Cheap and good enough
+  // for a filter highlight.
+  const path = groupEl.querySelector('path');
+  if (!path) return false;
+  const m = (path.getAttribute('d') || '').match(/^M ([\d.]+) ([\d.]+)/);
+  if (!m) return false;
+  const x = Number(m[1]);
+  const y = Number(m[2]);
+  for (const id of ids) {
+    const node = state.layout.nodes.find((n) => n.id === id);
+    if (!node) continue;
+    if (Math.abs(node.x + node.w - x) < 2 && Math.abs(node.y + node.h / 2 - y) < 2) return true;
+    if (Math.abs(node.x - x) < 2 && Math.abs(node.y + node.h / 2 - y) < 2) return true;
+  }
+  return false;
+}
+
+function legend() {
+  const kinds = [...new Set(state.graph.nodes.map((n) => n.kind))];
+  const order = ['service', 'op', 'job', 'saga', 'workflow', 'step', 'capability', 'provider', 'ui', 'type'];
+  kinds.sort((a, b) => order.indexOf(a) - order.indexOf(b));
+  const box = $('#legend');
+  box.innerHTML = kinds
+    .map((kind) => {
+      const color = colorFor({ kind });
+      return '<span class="item"><span class="dot" style="background:' + color + '"></span>' + kindLabel(kind) + '</span>';
+    })
+    .join('');
+}
+
+// ------------------------------------------------------------------ selection
+function select(id, opts = {}) {
+  const node = state.graph.nodes.find((n) => n.id === id);
+  if (!node) return;
+  state.selected = id;
+  for (const [nodeId, el] of state.nodeEls) el.classList.toggle('selected', nodeId === id);
+  if (opts.scroll !== false) {
+    const p = state.layout.nodes.find((n) => n.id === id);
+    if (p) {
+      const stage = $('#stage');
+      const rect = stage.getBoundingClientRect();
+      const cx = (p.x + p.w / 2) * state.view.k + state.view.x;
+      const cy = (p.y + p.h / 2) * state.view.k + state.view.y;
+      if (cx < 60 || cy < 60 || cx > rect.width - 60 || cy > rect.height - 60) {
+        state.view.x += rect.width / 2 - cx;
+        state.view.y += rect.height / 2 - cy;
+        applyView();
+      }
+    }
+  }
+  if (opts.hash !== false) {
+    history.replaceState(null, '', '#' + new URLSearchParams({ n: id }).toString());
+  }
+  renderAside(node);
+}
+
+function clearSelection() {
+  state.selected = null;
+  for (const el of state.nodeEls.values()) el.classList.remove('selected');
+  history.replaceState(null, '', location.pathname + location.search);
+  $('#aside').innerHTML =
+    '<p class="empty">Pick a node. The canvas is a projection of the <code>.arc</code> file — it never becomes the source of truth.</p>';
+}
+
+// ------------------------------------------------------------------- inspector
+function renderAside(node) {
+  const aside = $('#aside');
+  aside.innerHTML = '';
+
+  const kind = document.createElement('div');
+  kind.className = 'kind';
+  kind.innerHTML = '<span class="dot" style="background:' + colorFor(node) + '"></span>' + kindLabel(node.kind);
+  aside.appendChild(kind);
+
+  const title = document.createElement('h2');
+  title.textContent = node.label;
+  aside.appendChild(title);
+
+  const where = document.createElement('div');
+  where.className = 'where';
+  where.textContent = shortPath(node.file) + (node.loc ? ':' + node.loc.line + '–' + node.loc.endLine : '');
+  aside.appendChild(where);
+
+  if (node.diagnostics && node.diagnostics.length > 0) {
+    for (const diag of node.diagnostics) {
+      const box = document.createElement('div');
+      box.className = 'diag';
+      box.innerHTML = '<b>' + escape(diag.code) + '</b> ' + escape(diag.message);
+      aside.appendChild(box);
+    }
+  }
+
+  const details = node.details || {};
+  const editableNode = node.kind === 'op' || node.kind === 'job';
+  const rows = [];
+  if (details.public !== undefined) rows.push(['visibility', details.public ? 'public' : 'internal']);
+  if (details.auth) rows.push(['auth', 'required']);
+  if (details.returns && !editableNode) rows.push(['returns', details.returns]);
+  if (details.call) rows.push(['calls', details.call]);
+  if (details.needs && details.needs.length) rows.push(['needs', details.needs.join(', ')]);
+  if (details.onFail) rows.push(['on fail', details.onFail]);
+  if (details.trigger) rows.push(['trigger', details.trigger]);
+  if (details.overlap) rows.push(['overlap', details.overlap]);
+  if (details.catchup) rows.push(['catchup', details.catchup]);
+  if (details.retry != null) rows.push(['retry', String(details.retry)]);
+  if (details.timeout) rows.push(['timeout', details.timeout]);
+  if (details.impl) rows.push(['impl', details.impl]);
+  if (details.external) rows.push(['mode', 'external']);
+  if (details.language) rows.push(['language', details.language]);
+  if (details.theme) rows.push(['theme', details.theme]);
+  if (details.render) rows.push(['render', details.render]);
+  if (details.slides) rows.push(['slides', String(details.slides)]);
+  if (details.env) rows.push(['environment', details.env]);
+  if (details.alias) rows.push(['bind alias', details.alias]);
+
+  if (rows.length > 0) {
+    aside.appendChild(section('contract', rows.map(([k, v]) => row(k, v))));
+  }
+
+  const listRows = [];
+  if (details.params && details.params.length) listRows.push(['params', chips(details.params)]);
+  if (details.uses && details.uses.length) listRows.push(['uses', chips(details.uses)]);
+  if (!editableNode && details.effects && details.effects.length) listRows.push(['effects', chips(details.effects)]);
+  if (!editableNode && details.errors && details.errors.length) listRows.push(['errors', chips(details.errors)]);
+  if (details.roles && details.roles.length) listRows.push(['roles', chips(details.roles)]);
+  if (details.rules && details.rules.length) listRows.push(['rules', chips(details.rules)]);
+  if (details.guarantees && details.guarantees.length) listRows.push(['guarantees', chips(details.guarantees)]);
+  if (details.contract && details.contract.length) listRows.push(['clauses', chips(details.contract)]);
+  if (listRows.length > 0) {
+    aside.appendChild(section('model', listRows.map(([k, v]) => rowHtml(k, v))));
+  }
+
+  // Only the clauses this tool can splice exactly are exposed for editing.
+  // Everything else stays read-only on purpose: a half-editable inspector that
+  // silently drops a clause would be worse than a viewer.
+  if (editableNode) {
+    const fields = ['route', 'returns', 'errors', 'effects'].filter((field) =>
+      field === 'route'
+        ? Boolean(details.route)
+        : field === 'returns'
+          ? Boolean(details.returns)
+          : Array.isArray(details[field]) && details[field].length > 0,
+    );
+    const editables = [renameRow(node, details)];
+    for (const field of fields) editables.push(editRow(node, field));
+    aside.appendChild(section('edit · checked by arcod', editables));
+  }
+
+  if (node.kind === 'service') aside.appendChild(addOperationSection(node));
+  if (editableNode) aside.appendChild(deleteOperationSection(node));
+
+  const out = state.graph.edges.filter((e) => e.from === node.id);
+  const inc = state.graph.edges.filter((e) => e.to === node.id);
+  if (out.length > 0) aside.appendChild(links('outgoing', out, 'to'));
+  if (inc.length > 0) aside.appendChild(links('incoming', inc, 'from'));
+
+  const source = sourceExcerpt(node);
+  if (source) aside.appendChild(section('source', [source]));
+
+  function links(heading, edges, side) {
+    const box = document.createElement('section');
+    const h = document.createElement('h3');
+    h.textContent = heading + ' · ' + edges.length;
+    box.appendChild(h);
+    for (const edge of edges) {
+      const target = state.graph.nodes.find((n) => n.id === edge[side]);
+      const button = document.createElement('button');
+      button.className = 'link';
+      button.innerHTML =
+        '<span class="dot" style="background:' + edgeColor(edge.kind) + '"></span>' +
+        '<span>' + escape(target ? target.label : edge[side]) + '</span>' +
+        '<span class="tag">' + escape(edge.kind + (edge.label ? ' · ' + edge.label : '')) + '</span>';
+      button.addEventListener('click', () => select(edge[side]));
+      box.appendChild(button);
+    }
+    return box;
+  }
+}
+
+function editRow(node, field) {
+  const details = node.details || {};
+  const original =
+    field === 'route' || field === 'returns'
+      ? String(details[field] ?? '')
+      : (details[field] ?? []).join(', ');
+
+  const wrap = document.createElement('div');
+  wrap.className = 'edit-wrap';
+  wrap.dataset.field = field;
+
+  const row = document.createElement('div');
+  row.className = 'row edit';
+  const key = document.createElement('span');
+  key.className = 'k';
+  key.textContent = field;
+
+  const value = document.createElement('span');
+  value.className = 'v';
+  const input = document.createElement('input');
+  input.value = original;
+  input.spellcheck = false;
+  input.setAttribute('aria-label', field);
+  const save = document.createElement('button');
+  save.className = 'save';
+  save.type = 'button';
+  save.textContent = 'save';
+  save.disabled = true;
+  value.appendChild(input);
+  value.appendChild(save);
+
+  row.appendChild(key);
+  row.appendChild(value);
+
+  const note = document.createElement('div');
+  note.className = 'note';
+
+  const reset = () => {
+    input.value = original;
+    save.disabled = true;
+    note.textContent = '';
+    note.className = 'note';
+  };
+
+  input.addEventListener('input', () => {
+    save.disabled = input.value.trim() === original.trim();
+    if (!save.disabled) {
+      note.textContent = '';
+      note.className = 'note';
+    }
+  });
+
+  input.addEventListener('keydown', (event) => {
+    if (event.key === 'Enter' && !save.disabled) {
+      event.preventDefault();
+      commit();
+    } else if (event.key === 'Escape') {
+      reset();
+    }
+  });
+
+  save.addEventListener('click', commit);
+
+  async function commit() {
+    if (save.disabled) return;
+    save.disabled = true;
+    input.disabled = true;
+    note.textContent = 'arcod check…';
+    note.className = 'note pending';
+    try {
+      const body = await state.backend.edit({
+        nodeId: node.id,
+        field,
+        value: input.value.trim(),
+        env: state.data.env,
+      });
+      if (!body.ok) {
+        input.disabled = false;
+        save.disabled = false;
+        note.textContent = body.error || 'edit rejected';
+        note.className = 'note bad';
+        return;
+      }
+      applyPayload(body.payload);
+      select(node.id, { scroll: false });
+      const fresh = document.querySelector('.edit-wrap[data-field="' + field + '"] .note');
+      if (fresh) {
+        fresh.textContent = body.changed ? 'saved · check clean' : 'unchanged';
+        fresh.className = 'note good';
+      }
+    } catch (error) {
+      input.disabled = false;
+      save.disabled = false;
+      note.textContent = 'cannot reach the server: ' + error.message;
+      note.className = 'note bad';
+    }
+  }
+
+  wrap.appendChild(row);
+  wrap.appendChild(note);
+  return wrap;
+}
+
+// Adding a node is the same transaction as editing one: the server inserts a
+// block inside the service's contract and keeps it only if arcod check agrees.
+
+// Renaming touches the declaration and every reference to it, so it is its own
+// endpoint — but the same transaction: splice, check, revert on refusal.
+function renameRow(node, details) {
+  const detailsOf = details || {};
+  const wrap = document.createElement('div');
+  wrap.className = 'edit-wrap';
+  wrap.dataset.field = 'name';
+
+  const row = document.createElement('div');
+  row.className = 'row edit';
+  const key = document.createElement('span');
+  key.className = 'k';
+  key.textContent = 'name';
+  const value = document.createElement('span');
+  value.className = 'v';
+  const input = document.createElement('input');
+  input.value = node.label;
+  input.spellcheck = false;
+  input.setAttribute('aria-label', 'operation name');
+  const save = document.createElement('button');
+  save.className = 'save';
+  save.type = 'button';
+  save.textContent = 'rename';
+  save.disabled = true;
+  value.appendChild(input);
+  value.appendChild(save);
+  row.appendChild(key);
+  row.appendChild(value);
+  wrap.appendChild(row);
+
+  const note = document.createElement('div');
+  note.className = 'note';
+  wrap.appendChild(note);
+  void detailsOf;
+
+  input.addEventListener('input', () => {
+    save.disabled = input.value.trim() === node.label || input.value.trim() === '';
+  });
+  input.addEventListener('keydown', (event) => {
+    if (event.key === 'Enter' && !save.disabled) {
+      event.preventDefault();
+      commit();
+    } else if (event.key === 'Escape') {
+      input.value = node.label;
+      save.disabled = true;
+    }
+  });
+  save.addEventListener('click', commit);
+
+  async function commit() {
+    if (save.disabled) return;
+    save.disabled = true;
+    input.disabled = true;
+    note.textContent = 'arcod check…';
+    note.className = 'note pending';
+    try {
+      const body = await state.backend.rename({
+        nodeId: node.id,
+        name: input.value.trim(),
+        env: state.data.env,
+      });
+      if (!body.ok) {
+        input.disabled = false;
+        save.disabled = false;
+        note.textContent = body.error || 'rename rejected';
+        note.className = 'note bad';
+        return;
+      }
+      applyPayload(body.payload);
+      const next = body.renamed ? body.renamed.to : node.id;
+      if (state.nodeEls.has(next)) select(next, { scroll: false });
+      const fresh = document.querySelector('.edit-wrap[data-field="name"] .note');
+      if (fresh) {
+        fresh.textContent = 'renamed · references updated · check clean';
+        fresh.className = 'note good';
+      }
+    } catch (error) {
+      input.disabled = false;
+      save.disabled = false;
+      note.textContent = 'cannot reach the server: ' + error.message;
+      note.className = 'note bad';
+    }
+  }
+
+  return wrap;
+}
+
+// A whole new service is the one edit that is not a splice: the block has no
+// neighbour to copy from, so it is written in a fixed shape and then judged by
+// the same gate as everything else.
+function newServicePanel() {
+  state.selected = null;
+  const aside = $('#aside');
+  aside.innerHTML = '';
+
+  const kind = document.createElement('div');
+  kind.className = 'kind';
+  kind.textContent = 'new service';
+  aside.appendChild(kind);
+
+  const title = document.createElement('h2');
+  title.textContent = 'Add a service';
+  aside.appendChild(title);
+
+  const hint = document.createElement('div');
+  hint.className = 'where';
+  hint.textContent = 'appended after the last service, with one ping operation so it compiles.';
+  aside.appendChild(hint);
+
+  const wrap = document.createElement('div');
+  wrap.className = 'add-form';
+  const inputs = new Map();
+  for (const field of [
+    { key: 'name', value: '', placeholder: 'Billing' },
+    { key: 'route', value: '', placeholder: 'POST /v1/billing' },
+  ]) {
+    const row = document.createElement('div');
+    row.className = 'row edit';
+    const key = document.createElement('span');
+    key.className = 'k';
+    key.textContent = field.key;
+    const value = document.createElement('span');
+    value.className = 'v';
+    const input = document.createElement('input');
+    input.value = field.value;
+    input.placeholder = field.placeholder;
+    input.spellcheck = false;
+    input.setAttribute('aria-label', 'new service ' + field.key);
+    inputs.set(field.key, input);
+    value.appendChild(input);
+    row.appendChild(key);
+    row.appendChild(value);
+    wrap.appendChild(row);
+  }
+
+  const actions = document.createElement('div');
+  actions.className = 'add-actions';
+  const button = document.createElement('button');
+  button.className = 'save';
+  button.type = 'button';
+  button.textContent = 'create service';
+  const note = document.createElement('span');
+  note.className = 'note';
+  actions.appendChild(button);
+  actions.appendChild(note);
+  wrap.appendChild(actions);
+  aside.appendChild(wrap);
+
+  inputs.get('name').addEventListener('input', (event) => {
+    const route = inputs.get('route');
+    if (!route.dataset.touched) {
+      route.value = event.target.value.trim() ? 'POST /v1/' + event.target.value.trim().toLowerCase() : '';
+    }
+  });
+  inputs.get('route').addEventListener('input', (event) => {
+    event.target.dataset.touched = '1';
+  });
+
+  button.addEventListener('click', async () => {
+    const name = inputs.get('name').value.trim();
+    if (!name) {
+      note.textContent = 'name is required';
+      note.className = 'note bad';
+      return;
+    }
+    button.disabled = true;
+    note.textContent = 'arcod check…';
+    note.className = 'note pending';
+    try {
+      const body = await state.backend.addService({
+        name,
+        route: inputs.get('route').value.trim(),
+        env: state.data.env,
+      });
+      if (!body.ok) {
+        note.textContent = body.error || 'rejected';
+        note.className = 'note bad';
+        button.disabled = false;
+        return;
+      }
+      applyPayload(body.payload);
+      if (body.added && state.nodeEls.has(body.added)) select(body.added, { scroll: true });
+      else clearSelection();
+    } catch (error) {
+      note.textContent = 'cannot reach the server: ' + error.message;
+      note.className = 'note bad';
+      button.disabled = false;
+    }
+  });
+}
+
+function addOperationSection(node) {
+  const box = document.createElement('section');
+  const heading = document.createElement('h3');
+  heading.textContent = 'add operation';
+  box.appendChild(heading);
+
+  const wrap = document.createElement('div');
+  wrap.className = 'add-form';
+
+  const service = String(node.label ?? '');
+  const fields = [
+    { key: 'name', placeholder: 'archive', value: '' },
+    { key: 'route', placeholder: 'POST /v1/tasks/archive', value: 'POST /v1/' + service.toLowerCase() },
+    { key: 'returns', placeholder: 'Task', value: 'string' },
+  ];
+
+  const inputs = new Map();
+  for (const field of fields) {
+    const row = document.createElement('div');
+    row.className = 'row edit';
+    const key = document.createElement('span');
+    key.className = 'k';
+    key.textContent = field.key;
+    const value = document.createElement('span');
+    value.className = 'v';
+    const input = document.createElement('input');
+    input.value = field.value;
+    input.placeholder = field.placeholder;
+    input.spellcheck = false;
+    input.setAttribute('aria-label', 'new operation ' + field.key);
+    inputs.set(field.key, input);
+    value.appendChild(input);
+    row.appendChild(key);
+    row.appendChild(value);
+    wrap.appendChild(row);
+  }
+
+  const actions = document.createElement('div');
+  actions.className = 'add-actions';
+  const button = document.createElement('button');
+  button.className = 'save';
+  button.type = 'button';
+  button.textContent = 'add operation';
+  const note = document.createElement('span');
+  note.className = 'note';
+  actions.appendChild(button);
+  actions.appendChild(note);
+  wrap.appendChild(actions);
+
+  button.addEventListener('click', async () => {
+    const name = inputs.get('name').value.trim();
+    if (!name) {
+      note.textContent = 'name is required';
+      note.className = 'note bad';
+      return;
+    }
+    button.disabled = true;
+    note.textContent = 'arcod check…';
+    note.className = 'note pending';
+    try {
+      const body = await state.backend.addOp({
+        serviceName: service,
+        name,
+        route: inputs.get('route').value.trim(),
+        returns: inputs.get('returns').value.trim(),
+        env: state.data.env,
+      });
+      if (!body.ok) {
+        note.textContent = body.error || 'rejected';
+        note.className = 'note bad';
+        return;
+      }
+      applyPayload(body.payload);
+      if (body.added && state.nodeEls.has(body.added)) select(body.added, { scroll: false });
+    } catch (error) {
+      note.textContent = 'cannot reach the server: ' + error.message;
+      note.className = 'note bad';
+    } finally {
+      button.disabled = false;
+    }
+  });
+
+  box.appendChild(wrap);
+  return box;
+}
+
+function deleteOperationSection(node) {
+  const box = document.createElement('section');
+  const heading = document.createElement('h3');
+  heading.textContent = 'remove';
+  box.appendChild(heading);
+
+  const wrap = document.createElement('div');
+  wrap.className = 'add-form';
+  const button = document.createElement('button');
+  button.className = 'save';
+  button.type = 'button';
+  button.textContent = 'delete operation';
+  const note = document.createElement('span');
+  note.className = 'note';
+  wrap.appendChild(button);
+  wrap.appendChild(note);
+
+  let armed = false;
+  let timer = null;
+  const disarm = () => {
+    armed = false;
+    button.textContent = 'delete operation';
+    button.classList.remove('danger');
+  };
+
+  button.addEventListener('click', async () => {
+    if (!armed) {
+      armed = true;
+      button.textContent = 'click again to delete';
+      button.classList.add('danger');
+      timer = setTimeout(disarm, 4000);
+      return;
+    }
+    clearTimeout(timer);
+    disarm();
+    button.disabled = true;
+    note.textContent = 'arcod check…';
+    note.className = 'note pending';
+    const serviceId = node.id.replace(/^(op|job):([^.]+)\..*$/, 'svc:$2');
+    try {
+      const body = await state.backend.deleteOp({ nodeId: node.id, env: state.data.env });
+      if (!body.ok) {
+        note.textContent = body.error || 'rejected';
+        note.className = 'note bad';
+        return;
+      }
+      applyPayload(body.payload);
+      if (state.nodeEls.has(serviceId)) select(serviceId, { scroll: false });
+      else clearSelection();
+    } catch (error) {
+      note.textContent = 'cannot reach the server: ' + error.message;
+      note.className = 'note bad';
+    } finally {
+      button.disabled = false;
+    }
+  });
+
+  box.appendChild(wrap);
+  return box;
+}
+
+function section(heading, nodes) {
+  const box = document.createElement('section');
+  const h = document.createElement('h3');
+  h.textContent = heading;
+  box.appendChild(h);
+  for (const n of nodes) box.appendChild(n);
+  return box;
+}
+
+function row(key, value) {
+  const div = document.createElement('div');
+  div.className = 'row';
+  div.innerHTML = '<span class="k">' + escape(key) + '</span><span class="v">' + escape(value) + '</span>';
+  return div;
+}
+
+function rowHtml(key, html) {
+  const div = document.createElement('div');
+  div.className = 'row';
+  div.innerHTML = '<span class="k">' + escape(key) + '</span><span class="v">' + html + '</span>';
+  return div;
+}
+
+function chips(values) {
+  return values.map((v) => '<span class="chip">' + escape(v) + '</span>').join('');
+}
+
+function sourceExcerpt(node) {
+  const file = state.data.files.find((f) => sameFile(f.path, node.file)) || state.data.files[0];
+  if (!file || !file.text || !node.loc) return null;
+  const lines = file.text.split('\n');
+  const from = Math.max(1, node.loc.line - 4);
+  const to = Math.min(lines.length, (node.loc.endLine || node.loc.line) + 3);
+  const html = [];
+  for (let i = from; i <= to; i += 1) {
+    const inNode = i >= node.loc.line && i <= (node.loc.endLine || node.loc.line);
+    const text = escape(lines[i - 1]);
+    html.push(
+      (inNode ? '<span class="hl">' : '<span>') +
+        '<span class="ln">' + i + '</span>' + text + '</span>',
+    );
+  }
+  const pre = document.createElement('pre');
+  pre.className = 'source';
+  pre.innerHTML = html.join('');
+  return pre;
+}
+
+// --------------------------------------------------------------------- helpers
+function banner(text) {
+  const el = $('#banner');
+  el.textContent = text;
+  el.classList.add('show');
+}
+
+function shortPath(file) {
+  if (!file) return '';
+  const parts = String(file).split('/');
+  return parts.slice(-2).join('/');
+}
+
+function sameFile(a, b) {
+  if (!a || !b) return false;
+  return a === b || a.endsWith(b) || b.endsWith(a);
+}
+
+function escape(text) {
+  return String(text == null ? '' : text).replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
+}

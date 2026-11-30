@@ -1,0 +1,48 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <title>arcod studio — online</title>
+    <link rel="stylesheet" href="web/style.css" />
+  </head>
+  <body>
+    <header>
+      <div class="title">
+        <strong id="module">arcod</strong>
+        <span id="spec"></span>
+      </div>
+      <div class="counts" id="counts"></div>
+      <label class="env"><span>env</span><select id="env"></select></label>
+      <label class="env static-only"><span>spec</span><select id="sample"></select></label>
+      <div class="search">
+        <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="#8b93a7" stroke-width="2">
+          <circle cx="11" cy="11" r="7" /><path d="m20 20-3.5-3.5" />
+        </svg>
+        <input id="q" placeholder="filter nodes — / to focus" spellcheck="false" />
+      </div>
+      <div class="actions">
+        <button id="new-service" title="create a new service">+ service</button>
+        <button id="open-file" class="static-only" title="load an .arc file from this computer">open</button>
+        <button id="download" class="static-only" title="save the edited spec">download</button>
+        <button id="fit" title="fit to screen (f)">Fit</button>
+        <button id="zoom-out" title="zoom out">−</button>
+        <button id="zoom-in" title="zoom in">+</button>
+        <button id="refs" title="draw capabilities, providers and types (r)">Refs</button>
+      </div>
+    </header>
+
+    <div id="stage">
+      <div id="legend"></div>
+      <div id="banner"></div>
+    </div>
+
+    <aside id="aside">
+      <p class="empty">Pick a node. The canvas is a projection of the <code>.arc</code> file — it never becomes the source of truth.</p>
+    </aside>
+
+    <input id="file" type="file" accept=".arc,text/plain" hidden />
+    <script>window.ARCOD_STATIC = true;window.ARCOD_NAME="tasks.arc";window.ARCOD_SOURCE="module tasks @0.1.0 {\n  meta {\n    owner: \"@andrey\"\n    status: \"draft\"\n    since: \"2026-11-12\"\n  }\n}\n\nuse capability arcod.std.kv @1\nuse capability arcod.std.ids @1\n\ntype TaskId = uuid\ntype Status = string\ntype Priority = int\n\ntype Task = {\n  id: TaskId,\n  title: string,\n  status: Status,\n  // A task is born open; the schema owns that default for every store driver.\n  done: bool = false,\n  priority: Priority,\n  createdAt: datetime,\n  dueAt: datetime?,\n  doneAt: datetime?\n}\n\nerror Invalid\nerror NotFound\nerror Conflict\n\nservice TaskBoard : http {\n  uses store: kv(ttl: 604800s)\n  uses uuid: ids\n\n  effects {\n    allow store.insert, store.find, store.update, uuid.new\n  }\n\n  rules {\n    // A title is the human key of a task: two open tasks may not share one.\n    unique Task.title\n  }\n\n  contract {\n    public op create(title: string, priority: Priority, dueAt: datetime?) -> Task {\n      route: \"POST /v1/tasks\"\n      effects: store.insert, uuid.new\n      errors: Invalid, Conflict\n      post: result != null\n      on error Invalid: title != null\n      on error Conflict: title != null\n    }\n\n    // Filter, order and keyset pagination live in the query, not in the body.\n    public op list(status: Status?, sort: string?, limit: int?, cursor: string?) -> { items: list<Task>, next: string? } {\n      route: \"GET /v1/tasks\"\n      effects: store.find\n      errors: Invalid\n      post: result.items != null\n      on error Invalid: limit != null\n    }\n\n    public op move(id: TaskId, status: Status) -> Task {\n      route: \"POST /v1/tasks/:id/move\"\n      effects: store.update\n      errors: NotFound, Invalid\n      post: result != null\n      on error NotFound: id != null\n      on error Invalid: id != null\n    }\n  }\n\n  examples {\n\n    example create_then_move {\n      when {\n        let task = create(\"write the docs\", 2, null)\n      }\n      then {\n        move(task.id, \"done\").status == \"done\"\n      }\n    }\n\n    // The same title twice is a declared Conflict, not an accidental overwrite.\n    example duplicate_title_is_conflict {\n      when {\n        let first = create(\"unique title\", 1, null)\n        let second = create(\"unique title\", 2, null)\n      }\n      then {\n        second is Conflict\n      }\n    }\n\n    // list is a query, not a scan in the body: filter, order and limit travel to\n    // the adapter. The default order is priority desc, so the highest-priority\n    // task is the first item of the page.\n    example list_after_create {\n      when {\n        let task = create(\"read the page\", 99, null)\n        let page = list(null, null, 10, null)\n      }\n      then {\n        page.items[0].id == task.id\n      }\n    }\n  }\n}\n\nenvironment dev {\n  bind store -> redis(host: \"kv\", port: 6379)\n  bind uuid -> local\n  deploy docker\n}\n\nenvironment prod {\n  bind store -> redis\n  bind uuid -> local\n  deploy yandex(region: \"ru-central1\", folder: \"arcod-prod\", service: \"tasks\", image: \"cr.yandex/arcod/tasks:0.1.0\")\n}\n";window.ARCOD_SAMPLES=[{"name":"tasks","path":"specs/tasks.arc"},{"name":"quiz","path":"specs/quiz.arc"},{"name":"saga","path":"specs/saga.arc"},{"name":"onetimemessage","path":"specs/onetimemessage.arc"},{"name":"trip-orchestrator","path":"specs/trip-orchestrator.arc"},{"name":"video-platform","path":"specs/video-platform.arc"}];</script>
+    <script type="module" src="web/app.js"></script>
+  </body>
+</html>

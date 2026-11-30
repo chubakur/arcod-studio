@@ -1,0 +1,47 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <title>arcod studio</title>
+    <link rel="stylesheet" href="web/style.css" />
+  </head>
+  <body>
+    <header>
+      <div class="title">
+        <strong id="module">arcod</strong>
+        <span id="spec"></span>
+      </div>
+      <div class="counts" id="counts"></div>
+      <label class="env"><span>env</span><select id="env"></select></label>
+      <label class="env static-only"><span>spec</span><select id="sample"></select></label>
+      <div class="search">
+        <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="#8b93a7" stroke-width="2">
+          <circle cx="11" cy="11" r="7" /><path d="m20 20-3.5-3.5" />
+        </svg>
+        <input id="q" placeholder="filter nodes — / to focus" spellcheck="false" />
+      </div>
+      <div class="actions">
+        <button id="new-service" title="create a new service">+ service</button>
+        <button id="open-file" class="static-only" title="load an .arc file from this computer">open</button>
+        <button id="download" class="static-only" title="save the edited spec">download</button>
+        <button id="fit" title="fit to screen (f)">Fit</button>
+        <button id="zoom-out" title="zoom out">−</button>
+        <button id="zoom-in" title="zoom in">+</button>
+        <button id="refs" title="draw capabilities, providers and types (r)">Refs</button>
+      </div>
+    </header>
+
+    <div id="stage">
+      <div id="legend"></div>
+      <div id="banner"></div>
+    </div>
+
+    <aside id="aside">
+      <p class="empty">Pick a node. The canvas is a projection of the <code>.arc</code> file — it never becomes the source of truth.</p>
+    </aside>
+
+    <input id="file" type="file" accept=".arc,text/plain" hidden />
+    <script type="module" src="web/app.js"></script>
+  </body>
+</html>

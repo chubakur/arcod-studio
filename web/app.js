@@ -2,7 +2,8 @@
 // Nothing here writes to the spec: the canvas is rebuilt from the compiler's AST
 // on every run, so the text stays the only source of truth.
 
-import { renderSvg, colorFor, edgeColor, kindLabel } from '/src/svg.mjs';
+import { renderSvg, colorFor, edgeColor, kindLabel } from '../src/svg.mjs';
+import { createBackend } from './backend.js';
 
 const state = {
   data: null,
@@ -24,6 +25,7 @@ init();
 
 async function init() {
   let data;
+  state.backend = await createBackend();
   try {
     // ?env=prod makes a link shareable; the value is validated by the server.
     const search = new URLSearchParams(location.search);
@@ -43,30 +45,17 @@ async function init() {
   wire();
   fit();
 
+  if (state.backend.mode === 'static') initStatic();
+  else document.documentElement.classList.add('static');
+
   const hash = new URLSearchParams(location.hash.slice(1));
   const node = hash.get('n');
   if (node && state.nodeEls.has(node)) select(node);
 }
 
 // refs: true / false is an explicit choice, undefined is "let the server pick".
-async function loadGraph(env, refs) {
-  const params = new URLSearchParams();
-  if (env && env !== 'all') params.set('env', env);
-  if (refs === true) params.set('refs', 'all');
-  else if (refs === false) params.set('refs', 'off');
-  const url = '/graph.json' + (params.toString() ? '?' + params.toString() : '');
-  const res = await fetch(url, { cache: 'no-store' });
-  if (!res.ok) {
-    let detail = 'HTTP ' + res.status;
-    try {
-      const body = await res.json();
-      if (body && body.error) detail = body.error;
-    } catch {
-      /* not JSON, keep the status */
-    }
-    throw new Error(detail);
-  }
-  return res.json();
+function loadGraph(env, refs) {
+  return state.backend.load(env, refs);
 }
 
 function fillEnvironments(data) {
@@ -372,6 +361,68 @@ function syncQuery() {
   history.replaceState(null, '', location.pathname + query + location.hash);
 }
 
+// ---------------------------------------------------------------- static build
+// GitHub Pages has no process behind the page: the compiler runs in the tab, so
+// a spec arrives as a file and leaves as a download. Nothing here has a server.
+function initStatic() {
+  document.documentElement.classList.add('static');
+
+  const select = $('#sample');
+  const samples = window.ARCOD_SAMPLES ?? [];
+  for (const sample of samples) {
+    const option = document.createElement('option');
+    option.value = sample.path;
+    option.textContent = sample.name;
+    select.appendChild(option);
+  }
+  if (samples.length === 0) select.parentElement.style.display = 'none';
+
+  select.addEventListener('change', async () => {
+    select.disabled = true;
+    try {
+      const res = await fetch(select.value, { cache: 'no-store' });
+      if (!res.ok) throw new Error('HTTP ' + res.status);
+      const text = await res.text();
+      applyPayload(state.backend.setSource(text, select.value.split('/').pop()));
+      state.selected = null;
+      clearSelection();
+      fit();
+    } catch (error) {
+      banner('Cannot load ' + select.value + ': ' + error.message);
+    } finally {
+      select.disabled = false;
+    }
+  });
+
+  $('#open-file').addEventListener('click', () => $('#file').click());
+  $('#file').addEventListener('change', async (event) => {
+    const file = event.target.files?.[0];
+    if (!file) return;
+    const text = await file.text();
+    try {
+      applyPayload(state.backend.setSource(text, file.name));
+      clearSelection();
+      fit();
+      banner(file.name + ' · in this tab only — download to keep it');
+    } catch (error) {
+      banner('Cannot open ' + file.name + ': ' + error.message);
+    }
+  });
+
+  $('#download').addEventListener('click', () => {
+    const name = (state.data && state.data.spec ? state.data.spec.split('/').pop() : 'main.arc') || 'main.arc';
+    const blob = new Blob([state.backend.text], { type: 'text/plain;charset=utf-8' });
+    const url = URL.createObjectURL(blob);
+    const link = document.createElement('a');
+    link.href = url;
+    link.download = name;
+    link.click();
+    setTimeout(() => URL.revokeObjectURL(url), 1000);
+  });
+
+  banner('Static build: the compiler runs in this tab. Edits stay here until you download the .arc file.');
+}
+
 function matchIds() {
   const q = state.query;
   const ids = new Set();
@@ -651,17 +702,12 @@ function editRow(node, field) {
     note.textContent = 'arcod check…';
     note.className = 'note pending';
     try {
-      const res = await fetch('/api/edit', {
-        method: 'POST',
-        headers: { 'content-type': 'application/json' },
-        body: JSON.stringify({
-          nodeId: node.id,
-          field,
-          value: input.value.trim(),
-          env: state.data.env,
-        }),
+      const body = await state.backend.edit({
+        nodeId: node.id,
+        field,
+        value: input.value.trim(),
+        env: state.data.env,
       });
-      const body = await res.json();
       if (!body.ok) {
         input.disabled = false;
         save.disabled = false;
@@ -748,12 +794,11 @@ function renameRow(node, details) {
     note.textContent = 'arcod check…';
     note.className = 'note pending';
     try {
-      const res = await fetch('/api/rename', {
-        method: 'POST',
-        headers: { 'content-type': 'application/json' },
-        body: JSON.stringify({ nodeId: node.id, name: input.value.trim(), env: state.data.env }),
+      const body = await state.backend.rename({
+        nodeId: node.id,
+        name: input.value.trim(),
+        env: state.data.env,
       });
-      const body = await res.json();
       if (!body.ok) {
         input.disabled = false;
         save.disabled = false;
@@ -862,16 +907,11 @@ function newServicePanel() {
     note.textContent = 'arcod check…';
     note.className = 'note pending';
     try {
-      const res = await fetch('/api/add-service', {
-        method: 'POST',
-        headers: { 'content-type': 'application/json' },
-        body: JSON.stringify({
-          name,
-          route: inputs.get('route').value.trim(),
-          env: state.data.env,
-        }),
+      const body = await state.backend.addService({
+        name,
+        route: inputs.get('route').value.trim(),
+        env: state.data.env,
       });
-      const body = await res.json();
       if (!body.ok) {
         note.textContent = body.error || 'rejected';
         note.className = 'note bad';
@@ -949,18 +989,13 @@ function addOperationSection(node) {
     note.textContent = 'arcod check…';
     note.className = 'note pending';
     try {
-      const res = await fetch('/api/add-op', {
-        method: 'POST',
-        headers: { 'content-type': 'application/json' },
-        body: JSON.stringify({
-          serviceName: service,
-          name,
-          route: inputs.get('route').value.trim(),
-          returns: inputs.get('returns').value.trim(),
-          env: state.data.env,
-        }),
+      const body = await state.backend.addOp({
+        serviceName: service,
+        name,
+        route: inputs.get('route').value.trim(),
+        returns: inputs.get('returns').value.trim(),
+        env: state.data.env,
       });
-      const body = await res.json();
       if (!body.ok) {
         note.textContent = body.error || 'rejected';
         note.className = 'note bad';
@@ -1020,12 +1055,7 @@ function deleteOperationSection(node) {
     note.className = 'note pending';
     const serviceId = node.id.replace(/^(op|job):([^.]+)\..*$/, 'svc:$2');
     try {
-      const res = await fetch('/api/delete-op', {
-        method: 'POST',
-        headers: { 'content-type': 'application/json' },
-        body: JSON.stringify({ nodeId: node.id, env: state.data.env }),
-      });
-      const body = await res.json();
+      const body = await state.backend.deleteOp({ nodeId: node.id, env: state.data.env });
       if (!body.ok) {
         note.textContent = body.error || 'rejected';
         note.className = 'note bad';

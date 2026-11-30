@@ -1,0 +1,304 @@
+// Constrained scalars. A type can say more than "string": `email`, `url` or a
+// declared `enum`. That one declaration has to reach every layer — the OpenAPI
+// schema (format/enum), the service boundary (400 instead of a 500 from a body
+// that trusted the client) and check() (a default that violates the constraint).
+// This module is the single resolver they all read.
+export const EMPTY_CONSTRAINT = { format: null, enumValues: null };
+// `email` and `url` are shorthands for `string(format: email)` and
+// `string(format: uri)`. Both spellings mean the same thing everywhere.
+export const FORMAT_BUILTINS = {
+    email: 'email',
+    url: 'uri',
+    uri: 'uri',
+};
+export const KNOWN_FORMATS = new Set(['email', 'url', 'uri']);
+export function isFormatBuiltin(name) {
+    return Object.prototype.hasOwnProperty.call(FORMAT_BUILTINS, name);
+}
+export function isEmpty(constraint) {
+    return constraint.format === null && constraint.enumValues === null;
+}
+function formatArgOf(args) {
+    for (const arg of args) {
+        if (arg.name !== 'format')
+            continue;
+        if (arg.value.kind === 'ident' && typeof arg.value.name === 'string')
+            return arg.value.name;
+        return '';
+    }
+    return null;
+}
+// B128: the builtin a declared type finally names, so a use-site refinement
+// (`type Slug = string` plus `Slug(max: 12)`) knows what it is refining.
+function finalBuiltinName(mod, name) {
+    const seen = new Set();
+    let current = name;
+    for (;;) {
+        if (seen.has(current))
+            return null;
+        seen.add(current);
+        if (current === 'string' || current === 'bytes' || current === 'int'
+            || current === 'number' || current === 'float' || current === 'decimal'
+            || isFormatBuiltin(current))
+            return current;
+        const decl = mod.types.find((item) => item.name === current);
+        if (!decl || decl.type.kind !== 'named')
+            return null;
+        current = decl.type.name;
+    }
+}
+// A use site narrows, it never widens: two maxima keep the smaller one, two
+// minima the larger, and a missing bound leaves the other side alone.
+function narrower(a, b, pick) {
+    if (a === null)
+        return b;
+    if (b === null)
+        return a;
+    return pick === 'min' ? Math.max(a, b) : Math.min(a, b);
+}
+// Resolve aliases, optionals and unions down to the constraint they carry.
+// A union of constrained alternatives is not itself constrained: the caller
+// has to pick a variant, and v0.1 does not guess.
+export function constraintOf(mod, type, depth = 0) {
+    if (depth > 8)
+        return EMPTY_CONSTRAINT;
+    switch (type.kind) {
+        case 'optional':
+            return constraintOf(mod, type.inner, depth + 1);
+        case 'union':
+            return EMPTY_CONSTRAINT;
+        case 'record':
+            return EMPTY_CONSTRAINT;
+        case 'named': {
+            // Own key: the table maps three builtin names, and a plain read answers
+            // for a type called toString with the inherited function — it became
+            // this type's format.
+            const shorthand = isFormatBuiltin(type.name) ? FORMAT_BUILTINS[type.name] : undefined;
+            if (shorthand)
+                return { format: shorthand, enumValues: null };
+            if (type.name === 'string') {
+                const format = formatArgOf(type.args);
+                if (format && isFormatBuiltin(format))
+                    return { format: FORMAT_BUILTINS[format], enumValues: null };
+                return EMPTY_CONSTRAINT;
+            }
+            const decl = mod.types.find((item) => item.name === type.name);
+            if (decl) {
+                // A use site may name a format the declaration left open: `type Text =
+                // string` plus `Text(format: email)` (B128).
+                const target = finalBuiltinName(mod, type.name);
+                if ((target === 'string' || isFormatBuiltin(target ?? '')) && type.args.length > 0) {
+                    const useSite = formatArgOf(type.args);
+                    if (useSite && isFormatBuiltin(useSite))
+                        return { format: FORMAT_BUILTINS[useSite], enumValues: null };
+                }
+                const inner = constraintOf(mod, decl.type, depth + 1);
+                if (!isEmpty(inner))
+                    return inner;
+                return EMPTY_CONSTRAINT;
+            }
+            const en = mod.enums.find((item) => item.name === type.name);
+            if (en)
+                return { format: null, enumValues: en.values.slice() };
+            return EMPTY_CONSTRAINT;
+        }
+        default:
+            return EMPTY_CONSTRAINT;
+    }
+}
+// Unknown `format:` names are a model error, never silently ignored.
+export function unknownFormatOf(type) {
+    if (type.kind === 'optional')
+        return unknownFormatOf(type.inner);
+    if (type.kind !== 'named' || type.name !== 'string')
+        return null;
+    const format = formatArgOf(type.args);
+    if (format === null || format === '')
+        return format === '' ? '' : null;
+    return KNOWN_FORMATS.has(format) ? null : format;
+}
+const EMAIL = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
+// The runtime rule, shared by the emitter (which inlines the same expressions
+// into the generated service) and the tests. It returns the violated field
+// description or null; a missing value is handled by required-ness, not here.
+export function describeViolation(constraint, value) {
+    if (value === null || value === undefined)
+        return null;
+    if (constraint.enumValues) {
+        const allowed = constraint.enumValues;
+        if (!allowed.includes(String(value)))
+            return 'must be one of ' + allowed.join(', ');
+        return null;
+    }
+    if (constraint.format === 'email') {
+        if (typeof value !== 'string' || !EMAIL.test(value))
+            return 'must be an email';
+        return null;
+    }
+    if (constraint.format === 'uri') {
+        if (typeof value !== 'string' || !/^[a-z][a-z0-9+.-]*:\/\/[^\s]+$/i.test(value))
+            return 'must be a url';
+        return null;
+    }
+    return null;
+}
+// Bounds are contract facts too: adopt keeps `minimum`/`maximum` from an
+// OpenAPI document as `int(min:, max:)` or `number(min:, max:)`, so the schema
+// and the runtime have to read the same two arguments. Only literal numbers
+// count; anything else is A087 at check time.
+export function boundsOf(mod, type, depth = 0) {
+    const none = { min: null, max: null, integer: false };
+    if (depth > 8)
+        return none;
+    if (type.kind === 'optional')
+        return boundsOf(mod, type.inner, depth + 1);
+    if (type.kind !== 'named')
+        return none;
+    if (type.name === 'int' || type.name === 'number' || type.name === 'float' || type.name === 'decimal') {
+        let min = null;
+        let max = null;
+        for (const arg of type.args) {
+            if (arg.value.kind !== 'literal' || typeof arg.value.value !== 'number')
+                continue;
+            if (arg.name === 'min')
+                min = arg.value.value;
+            if (arg.name === 'max')
+                max = arg.value.value;
+        }
+        return { min, max, integer: type.name === 'int' };
+    }
+    const decl = mod.types.find((item) => item.name === type.name);
+    if (!decl)
+        return none;
+    const inner = boundsOf(mod, decl.type, depth + 1);
+    const target = finalBuiltinName(mod, type.name);
+    if (target !== 'int' && target !== 'number' && target !== 'float' && target !== 'decimal')
+        return inner;
+    let min = null;
+    let max = null;
+    for (const arg of type.args) {
+        if (arg.value.kind !== 'literal' || typeof arg.value.value !== 'number')
+            continue;
+        if (arg.name === 'min')
+            min = arg.value.value;
+        if (arg.name === 'max')
+            max = arg.value.value;
+    }
+    return {
+        min: narrower(inner.min, min, 'min'),
+        max: narrower(inner.max, max, 'max'),
+        integer: inner.integer,
+    };
+}
+// A string bound is a length, not a numeric limit: `string(min: 3)` is
+// minLength 3 in the schema and "at least three characters" at the boundary.
+// Same arguments, same resolver, a different meaning.
+export const NONE_LENGTHS = { min: null, max: null };
+// A length argument is a number of characters, and the size units the schema
+// publishes (`bytes(max: 8kb)`) mean the same number there: OpenAPI reads
+// `8kb` as maxLength 8192, so a runtime that ignored the unit enforced nothing
+// on a field the contract promised to bound.
+export function lengthArg(value) {
+    if (value.kind === 'literal' && typeof value.value === 'number')
+        return value.value;
+    if (value.kind === 'duration' && typeof value.value === 'number' && typeof value.unit === 'string') {
+        const table = { b: 1, kb: 1024, mb: 1024 * 1024, gb: 1024 * 1024 * 1024 };
+        return value.value * (table[value.unit.toLowerCase()] ?? 1);
+    }
+    return null;
+}
+export function lengthBoundsOf(mod, type, depth = 0) {
+    if (depth > 8)
+        return NONE_LENGTHS;
+    if (type.kind === 'optional')
+        return lengthBoundsOf(mod, type.inner, depth + 1);
+    if (type.kind !== 'named')
+        return NONE_LENGTHS;
+    if (type.name === 'string' || type.name === 'bytes') {
+        let min = null;
+        let max = null;
+        for (const arg of type.args) {
+            const size = lengthArg(arg.value);
+            if (size === null)
+                continue;
+            if (arg.name === 'min')
+                min = size;
+            if (arg.name === 'max')
+                max = size;
+        }
+        return { min, max };
+    }
+    const decl = mod.types.find((item) => item.name === type.name);
+    if (!decl)
+        return NONE_LENGTHS;
+    const inner = lengthBoundsOf(mod, decl.type, depth + 1);
+    const target = finalBuiltinName(mod, type.name);
+    if (target !== 'string' && target !== 'bytes')
+        return inner;
+    let min = null;
+    let max = null;
+    for (const arg of type.args) {
+        const size = lengthArg(arg.value);
+        if (size === null)
+            continue;
+        if (arg.name === 'min')
+            min = size;
+        if (arg.name === 'max')
+            max = size;
+    }
+    return {
+        min: narrower(inner.min, min, 'min'),
+        max: narrower(inner.max, max, 'max'),
+    };
+}
+// A length bound names a unit as well as a number: `string(max: 3)` counts
+// characters, while `bytes(max: 2kb)` counts the bytes the value occupies. A
+// Cyrillic string of 2048 characters is 4096 bytes, so counting code points on
+// a bytes field enforced half of what the declaration promised. The unit is
+// resolved through aliases, exactly like the bound itself.
+export function lengthUnitOf(mod, type, depth = 0) {
+    if (depth > 8)
+        return 'characters';
+    if (type.kind === 'optional')
+        return lengthUnitOf(mod, type.inner, depth + 1);
+    if (type.kind !== 'named')
+        return 'characters';
+    if (type.name === 'bytes')
+        return 'bytes';
+    const decl = mod.types.find((item) => item.name === type.name);
+    return decl ? lengthUnitOf(mod, decl.type, depth + 1) : 'characters';
+}
+export function paramConstraint(mod, param) {
+    return constraintOf(mod, param.type);
+}
+// Per-operation table for the generated service: only constrained parameters
+// are listed, so an unconstrained service pays nothing at runtime.
+export function constraintTable(mod, params) {
+    const table = {};
+    for (const param of params) {
+        const constraint = paramConstraint(mod, param);
+        if (constraint.format)
+            table[param.name] = { format: constraint.format };
+        else if (constraint.enumValues)
+            table[param.name] = { enum: constraint.enumValues };
+        const bounds = boundsOf(mod, param.type);
+        if (bounds.min !== null || bounds.max !== null) {
+            table[param.name] = {
+                ...(table[param.name] ?? {}),
+                ...(bounds.integer ? { integer: true } : {}),
+                ...(bounds.min !== null ? { min: bounds.min } : {}),
+                ...(bounds.max !== null ? { max: bounds.max } : {}),
+            };
+        }
+        const lengths = lengthBoundsOf(mod, param.type);
+        if (lengths.min !== null || lengths.max !== null) {
+            table[param.name] = {
+                ...(table[param.name] ?? {}),
+                ...(lengths.min !== null ? { minLength: lengths.min } : {}),
+                ...(lengths.max !== null ? { maxLength: lengths.max } : {}),
+                ...(lengthUnitOf(mod, param.type) === 'bytes' ? { unit: 'bytes' } : {}),
+            };
+        }
+    }
+    return table;
+}

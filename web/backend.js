@@ -1,0 +1,59 @@
+// One interface, two places to run it. On a server, every call is a POST that a
+// process answers and a file it can write. On GitHub Pages there is no process,
+// so the same calls are answered in the tab by static-backend.mjs. The canvas
+// does not know which one it is talking to.
+
+export async function createBackend(options = {}) {
+  if (typeof window !== 'undefined' && window.ARCOD_STATIC) {
+    const { createStaticBackend } = await import('./static-backend.mjs');
+    const source = window.ARCOD_SOURCE ?? (await fetchSource(options.spec ?? 'specs/tasks.arc'));
+    const backend = createStaticBackend({ source, name: window.ARCOD_NAME ?? 'main.arc' });
+    return backend;
+  }
+  return createServerBackend();
+}
+
+async function fetchSource(path) {
+  const res = await fetch(path, { cache: 'no-store' });
+  if (!res.ok) throw new Error('cannot load ' + path + ' (HTTP ' + res.status + ')');
+  return res.text();
+}
+
+function createServerBackend() {
+  const post = async (path, body) => {
+    const res = await fetch(path, {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify(body),
+    });
+    return res.json();
+  };
+
+  return {
+    mode: 'server',
+    async load(env, refs) {
+      const params = new URLSearchParams();
+      if (env && env !== 'all') params.set('env', env);
+      if (refs === true) params.set('refs', 'all');
+      else if (refs === false) params.set('refs', 'off');
+      const url = 'graph.json' + (params.toString() ? '?' + params.toString() : '');
+      const res = await fetch(url, { cache: 'no-store' });
+      if (!res.ok) {
+        let detail = 'HTTP ' + res.status;
+        try {
+          const body = await res.json();
+          if (body && body.error) detail = body.error;
+        } catch {
+          /* not JSON, keep the status */
+        }
+        throw new Error(detail);
+      }
+      return res.json();
+    },
+    edit: (request) => post('api/edit', request),
+    rename: (request) => post('api/rename', request),
+    addOp: (request) => post('api/add-op', request),
+    deleteOp: (request) => post('api/delete-op', request),
+    addService: (request) => post('api/add-service', request),
+  };
+}

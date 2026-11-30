@@ -1,0 +1,103 @@
+#!/usr/bin/env node
+// Build the GitHub Pages site: the same studio, with the compiler inside the
+// page. Everything here is static files — the only "server" is the visitor's
+// browser, which is the whole point of putting it on Pages.
+
+import { cpSync, existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { dirname, join, resolve } from 'node:path';
+import { fileURLToPath } from 'node:url';
+import { buildGraph } from '../src/graph.mjs';
+import { layoutGraph } from '../src/layout.mjs';
+
+const HERE = dirname(fileURLToPath(import.meta.url));
+const ROOT = resolve(HERE, '..');
+const ARCOD = process.env.ARCOD_DIR ? resolve(process.env.ARCOD_DIR) : resolve(ROOT, '..', 'arcod');
+const SAMPLES_DIR = resolve(ROOT, '..', 'arcod-samples');
+const OUT = join(ROOT, 'docs');
+
+const SAMPLES = [
+  { name: 'tasks', file: join(ARCOD, 'examples', 'tasks', 'main.arc') },
+  { name: 'quiz', file: join(ARCOD, 'examples', 'quiz', 'main.arc') },
+  { name: 'saga', file: join(ARCOD, 'examples', 'saga', 'main.arc') },
+  { name: 'onetimemessage', file: join(ARCOD, 'examples', 'onetimemessage', 'main.arc') },
+  { name: 'trip-orchestrator', file: join(SAMPLES_DIR, '060-trip-orchestrator', 'main.arc') },
+  { name: 'video-platform', file: join(SAMPLES_DIR, '014-video-platform', 'main.arc') },
+].filter((sample) => existsSync(sample.file));
+
+if (SAMPLES.length === 0) {
+  console.error('no sample specs found — point ARCOD_DIR at the arcod checkout');
+  process.exit(2);
+}
+if (!existsSync(join(ROOT, 'web', 'vendor', 'arcod', 'parser.js'))) {
+  console.error('the browser compiler is not vendored — run scripts/vendor-arcod.mjs first');
+  process.exit(2);
+}
+
+rmSync(OUT, { recursive: true, force: true });
+mkdirSync(join(OUT, 'specs'), { recursive: true });
+
+cpSync(join(ROOT, 'web'), join(OUT, 'web'), { recursive: true });
+cpSync(join(ROOT, 'src'), join(OUT, 'src'), { recursive: true });
+writeFileSync(join(OUT, '.nojekyll'), '');
+
+const entries = [];
+for (const sample of SAMPLES) {
+  const target = join(OUT, 'specs', sample.name + '.arc');
+  cpSync(sample.file, target);
+  entries.push({ name: sample.name, path: 'specs/' + sample.name + '.arc' });
+}
+
+const first = SAMPLES[0];
+const firstText = readFileSync(first.file, 'utf8');
+
+// The page boots with one spec inlined, so the first paint needs no request and
+// a file:// open works too. The rest are one fetch away.
+const boot = `<script>
+      window.ARCOD_STATIC = true;
+      window.ARCOD_NAME = '<NAME>';
+      window.ARCOD_SOURCE = <SOURCE>;
+      window.ARCOD_SAMPLES = <SAMPLES>;
+    </script>`;
+
+const html = readFileSync(join(ROOT, 'web', 'index.html'), 'utf8')
+  .replace(
+    '    <script type="module" src="web/app.js"></script>',
+    '    <script>window.ARCOD_STATIC = true;window.ARCOD_NAME=' +
+      JSON.stringify(first.name + '.arc') +
+      ';window.ARCOD_SOURCE=' +
+      JSON.stringify(firstText) +
+      ';window.ARCOD_SAMPLES=' +
+      JSON.stringify(entries) +
+      ';</script>\n    <script type="module" src="web/app.js"></script>',
+  )
+  .replace('<title>arcod studio</title>', '<title>arcod studio — online</title>');
+
+writeFileSync(join(OUT, 'index.html'), html);
+
+// A sanity pass with the same code the browser will run: if the site builds but
+// the layout throws in the tab, this is where it should have failed instead.
+let nodes = 0;
+let edges = 0;
+for (const sample of SAMPLES) {
+  const text = readFileSync(sample.file, 'utf8');
+  const { parse } = await import('../web/vendor/arcod/parser.js');
+  const { check } = await import('../web/vendor/arcod/check.js');
+  const ast = parse(text, sample.name + '.arc');
+  const diagnostics = check(ast, {}).filter((d) => d.severity === 'error');
+  if (diagnostics.length > 0) {
+    console.error(sample.name + ': ' + diagnostics[0].code + ' ' + diagnostics[0].message);
+    process.exit(1);
+  }
+  const graph = buildGraph(ast, { types: true });
+  const layout = layoutGraph(graph, { refs: false });
+  nodes += graph.nodes.length;
+  edges += graph.edges.length;
+  if (!Number.isFinite(layout.width) || layout.width <= 0) {
+    console.error(sample.name + ': layout produced no width');
+    process.exit(1);
+  }
+}
+
+console.log(
+  'site -> ' + OUT + ' · ' + entries.length + ' specs · ' + nodes + ' nodes · ' + edges + ' edges · compiler in the page',
+);

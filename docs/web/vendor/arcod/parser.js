@@ -1,0 +1,1424 @@
+import { LexError, lex, locOf } from './lexer.js';
+export class ParseError extends Error {
+    loc;
+    constructor(message, loc) {
+        super(message);
+        this.name = 'ParseError';
+        this.loc = loc;
+    }
+}
+// The step clause has three accepted spellings but one name in the AST; the
+// comment anchors use the name fmt prints, so a comment cannot depend on
+// whether the author wrote `onFail` or `on_fail`.
+function canonicalStepClause(key) {
+    return key === 'onfail' || key === 'on_fail' ? 'onFail' : key;
+}
+export function parse(source, file = '<input>') {
+    try {
+        return new Parser(source, file).parseModule();
+    }
+    catch (error) {
+        // A lexer failure is still a parse failure for the caller: one error type,
+        // one location, so the CLI prints file:line:col and the LSP draws a range
+        // instead of a stack trace or an empty diagnostics list.
+        if (error instanceof LexError) {
+            throw new ParseError(error.message, {
+                line: error.line,
+                col: error.col,
+                endLine: error.line,
+                endCol: error.col + 1,
+                offset: error.offset,
+                end: error.offset + 1,
+            });
+        }
+        throw error;
+    }
+}
+const CLAUSE_START = new Set([
+    'pre', 'post', 'on', 'errors', 'route', 'file', 'schedule', 'idempotent', 'since', 'side', 'timeout',
+]);
+class Parser {
+    tokens;
+    pos = 0;
+    source;
+    file;
+    constructor(source, file) {
+        this.source = source;
+        this.file = file;
+        this.tokens = lex(source);
+    }
+    parseModule() {
+        const start = this.peek();
+        this.expect('module');
+        const name = this.expectIdent('module name').value;
+        let version = '0.0.0';
+        let versionLoc;
+        if (this.peek().kind === 'version') {
+            const token = this.next();
+            version = token.value;
+            versionLoc = this.loc(token, token);
+        }
+        const meta = {};
+        let metaLoc;
+        let metaEntryLocs = [];
+        let metaClose;
+        this.expect('{');
+        let sawMeta = false;
+        while (!this.is('}')) {
+            if (this.peek().kind === 'eof')
+                this.error('unexpected end of file: missing closing `}` for the module header');
+            if (this.accept('meta')) {
+                // One header carries one meta block: a second one would merge silently,
+                // and a repeated key inside it would win silently.
+                if (sawMeta)
+                    this.error('duplicate `meta` block in the module header');
+                sawMeta = true;
+                const parsed = this.parseMeta();
+                Object.assign(meta, parsed.values);
+                metaLoc = parsed.loc;
+                metaEntryLocs = parsed.locs;
+                metaClose = parsed.close;
+                continue;
+            }
+            // The header braces hold meta only. Skipping anything else would turn a
+            // declaration written one brace too deep into a no-op that check calls
+            // clean, which is the worst possible answer for a typo.
+            this.error('unexpected token ' + this.describe(this.peek()) +
+                ' in the module header: only `meta { ... }` goes inside the braces, declarations go after the closing `}`');
+        }
+        const end = this.expect('}');
+        const mod = {
+            kind: 'module', name, version, versionLoc, meta, metaLoc, metaEntryLocs, metaClose, uses: [], types: [], errors: [], enums: [],
+            services: [], workflows: [], environments: [], uis: [], file: this.file, source: this.source,
+            loc: this.loc(start, end),
+        };
+        while (this.peek().kind !== 'eof') {
+            if (this.accept('use')) {
+                mod.uses.push(this.parseUse());
+                continue;
+            }
+            if (this.is('type')) {
+                mod.types.push(this.parseTypeDecl());
+                continue;
+            }
+            if (this.is('error')) {
+                mod.errors.push(this.parseErrorDecl());
+                continue;
+            }
+            if (this.is('enum')) {
+                mod.enums.push(this.parseEnumDecl());
+                continue;
+            }
+            if (this.is('service')) {
+                mod.services.push(this.parseService(false));
+                continue;
+            }
+            if (this.is('external')) {
+                this.next();
+                mod.services.push(this.parseService(true));
+                continue;
+            }
+            if (this.is('workflow')) {
+                mod.workflows.push(this.parseWorkflow());
+                continue;
+            }
+            if (this.is('environment')) {
+                mod.environments.push(this.parseEnvironment());
+                continue;
+            }
+            if (this.is('ui')) {
+                mod.uis.push(this.parseUi());
+                continue;
+            }
+            if (this.is('unknown'))
+                this.error('`unknown` is not supported in v0.1 — declare the concrete type/service instead');
+            if (this.is('policy'))
+                this.error('`policy` is not supported in v0.1 — use `roles:`/`owner:`/`auth` clauses');
+            if (this.is('change'))
+                this.error('`change` is not supported in v0.1 — the module version records change');
+            this.error('unexpected top-level token ' + this.describe(this.peek()));
+        }
+        return mod;
+    }
+    parseMeta() {
+        const values = {};
+        const locs = [];
+        const open = this.expect('{');
+        while (!this.is('}')) {
+            const keyTok = this.expectIdent('meta key');
+            this.expect(':');
+            if (Object.hasOwn(values, keyTok.value)) {
+                throw new ParseError('duplicate meta key ' + JSON.stringify(keyTok.value), locOf(keyTok));
+            }
+            const tok = this.next();
+            values[keyTok.value] = tok.value;
+            locs.push(locOf(keyTok));
+            this.accept(',');
+            this.accept(';');
+        }
+        const close = this.expect('}');
+        const loc = locOf(open);
+        return { values, locs, loc: { ...loc, endLine: close.line, endCol: close.col, end: close.end }, close: locOf(close) };
+    }
+    parseUse() {
+        const start = this.tokens[this.pos - 1];
+        const what = this.expectIdent('module or capability').value;
+        if (what !== 'module' && what !== 'capability')
+            this.error('expected module or capability');
+        const name = this.parseQName();
+        let version;
+        if (this.peek().kind === 'version')
+            version = this.next().value;
+        return { kind: 'use', what: what, name, version, loc: this.loc(start, this.prev()) };
+    }
+    parseTypeDecl() {
+        const start = this.expect('type');
+        const name = this.expectIdent('type name').value;
+        this.expect('=');
+        const type = this.parseTypeExpr();
+        return { kind: 'type', name, type, loc: this.loc(start, this.prev()) };
+    }
+    parseErrorDecl() {
+        const start = this.expect('error');
+        const name = this.expectIdent('error name').value;
+        let fields = [];
+        if (this.accept('{')) {
+            while (!this.is('}')) {
+                fields.push(this.parseParam());
+                this.accept(',');
+            }
+            this.expect('}');
+        }
+        return { kind: 'error', name, fields, loc: this.loc(start, this.prev()) };
+    }
+    parseEnumDecl() {
+        const start = this.expect('enum');
+        const name = this.expectIdent('enum name').value;
+        this.expect('{');
+        const values = [];
+        const valueLocs = [];
+        while (!this.is('}')) {
+            const token = this.expectIdent('enum value');
+            values.push(token.value);
+            valueLocs.push(locOf(token));
+            this.accept(',');
+        }
+        this.expect('}');
+        return { kind: 'enum', name, values, valueLocs, loc: this.loc(start, this.prev()) };
+    }
+    parseTypeExpr() {
+        const first = this.parseTypePrimary();
+        if (!this.is('|'))
+            return first;
+        const variants = [first];
+        while (this.accept('|'))
+            variants.push(this.parseTypePrimary());
+        return { kind: 'union', variants, loc: this.loc2(first.loc, variants[variants.length - 1].loc) };
+    }
+    parseTypePrimary() {
+        const start = this.peek();
+        let type;
+        if (this.accept('{')) {
+            const fields = [];
+            while (!this.is('}')) {
+                fields.push(this.parseParam());
+                this.accept(',');
+            }
+            const end = this.expect('}');
+            type = { kind: 'record', fields, loc: this.loc(start, end) };
+        }
+        else if (this.accept('(')) {
+            type = this.parseTypeExpr();
+            this.expect(')');
+        }
+        else {
+            const name = this.parseQName();
+            const args = [];
+            if (this.accept('<')) {
+                while (!this.is('>')) {
+                    const argStart = this.peek();
+                    args.push({ value: this.parseTypeExpr(), isType: true, loc: locOf(argStart) });
+                    this.accept(',');
+                }
+                this.expect('>');
+            }
+            if (this.accept('(')) {
+                while (!this.is(')')) {
+                    const argStart = this.peek();
+                    if (this.peek().kind === 'ident' && this.peek(1).value === ':') {
+                        const argName = this.next().value;
+                        this.expect(':');
+                        args.push({ name: argName, value: this.parseExpr(), loc: locOf(argStart) });
+                    }
+                    else {
+                        args.push({ value: this.parseExpr(), loc: locOf(argStart) });
+                    }
+                    this.accept(',');
+                }
+                this.expect(')');
+            }
+            type = { kind: 'named', name, args, loc: this.loc(start, this.prev()) };
+        }
+        while (this.accept('?')) {
+            type = { kind: 'optional', inner: type, loc: this.loc(start, this.prev()) };
+        }
+        return type;
+    }
+    parseParam() {
+        const start = this.peek();
+        const name = this.expectIdent('parameter name').value;
+        this.expect(':');
+        const type = this.parseTypeExpr();
+        let def;
+        if (this.accept('='))
+            def = this.parseExpr();
+        return { name, type, default: def, loc: this.loc(start, this.prev()) };
+    }
+    parseService(external) {
+        const start = this.expect('service');
+        const name = this.expectIdent('service name').value;
+        let impl = 'lib';
+        if (this.accept(':'))
+            impl = this.parseQName();
+        this.expect('{');
+        const svc = {
+            kind: 'service', name, impl, external, meta: {}, uses: [], contract: [], sagas: [],
+            rules: [], effects: null, examples: [], budget: null, roles: [], loc: locOf(start),
+        };
+        const closeBlock = (key) => {
+            (svc.blockCloses ??= {})[key] = locOf(this.prev());
+        };
+        while (!this.is('}')) {
+            if (this.accept('meta')) {
+                const parsedMeta = this.parseMeta();
+                Object.assign(svc.meta, parsedMeta.values);
+                svc.metaLoc = parsedMeta.loc;
+                svc.metaEntryLocs = parsedMeta.locs;
+                svc.metaClose = parsedMeta.close;
+                continue;
+            }
+            if (this.accept('uses')) {
+                svc.uses.push(this.parseCapUse());
+                continue;
+            }
+            if (this.is('contract')) {
+                (svc.blockOpens ??= {}).contract = locOf(this.next());
+                this.parseContract(svc);
+                closeBlock('contract');
+                continue;
+            }
+            if (this.is('language')) {
+                svc.languageLoc = locOf(this.next());
+                this.expect(':');
+                svc.language = this.expectIdent('language name').value;
+                continue;
+            }
+            if (this.is('roles')) {
+                svc.rolesLoc = locOf(this.next());
+                this.expect(':');
+                while (true) {
+                    svc.roles.push(this.expectIdent('role name').value);
+                    if (!this.accept(','))
+                        break;
+                }
+                continue;
+            }
+            if (this.is('rules')) {
+                (svc.blockOpens ??= {}).rules = locOf(this.next());
+                this.parseRules(svc);
+                closeBlock('rules');
+                continue;
+            }
+            if (this.accept('effects')) {
+                svc.effects = this.parseEffects();
+                closeBlock('effects');
+                continue;
+            }
+            if (this.is('examples')) {
+                (svc.blockOpens ??= {}).examples = locOf(this.next());
+                this.parseExamples(svc);
+                closeBlock('examples');
+                continue;
+            }
+            if (this.is('saga')) {
+                this.next();
+                svc.sagas.push(this.parseSaga());
+                continue;
+            }
+            if (this.accept('budget')) {
+                svc.budget = this.parseBudget();
+                closeBlock('budget');
+                continue;
+            }
+            if (this.is('lifecycle'))
+                this.error('`lifecycle` is not supported in v0.1');
+            if (this.is('hint'))
+                this.error('`hint` is not supported in v0.1 — the contract is the prompt');
+            if (this.is('impl'))
+                this.error('`impl` blocks are not supported in v0.1 — bodies live in impl/*.mjs');
+            if (this.is('unknown'))
+                this.error('`unknown` is not supported in v0.1');
+            this.error('unexpected member ' + this.describe(this.peek()));
+        }
+        const end = this.expect('}');
+        svc.loc = this.loc(start, end);
+        return svc;
+    }
+    parseCapUse() {
+        const start = this.peek();
+        const alias = this.expectIdent('alias').value;
+        this.expect(':');
+        const capability = this.parseQName();
+        const params = {};
+        if (this.accept('(')) {
+            while (!this.is(')')) {
+                const key = this.expectIdent('capability parameter').value;
+                // `kv(ttl)` used to parse the name and drop it: the default applied
+                // silently, as if the value had been written. A parameter is a pair.
+                if (!this.accept(':'))
+                    this.error('capability parameter ' + JSON.stringify(key) + ' needs a value: write ' + key + ': …');
+                params[key] = this.parseExpr();
+                this.accept(',');
+            }
+            this.expect(')');
+        }
+        return { kind: 'uses', alias, capability, params, loc: this.loc(start, this.prev()) };
+    }
+    parseContract(svc) {
+        this.expect('{');
+        while (!this.is('}')) {
+            const isPublic = this.accept('public');
+            const auth = this.accept('auth');
+            if (isPublic && auth)
+                this.error('public and auth are mutually exclusive');
+            if (this.is('op')) {
+                this.next();
+                svc.contract.push(this.parseOp('op', isPublic, auth));
+                continue;
+            }
+            if (this.is('job')) {
+                this.next();
+                svc.contract.push(this.parseOp('job', false, false));
+                continue;
+            }
+            this.error('expected op or job, got ' + this.describe(this.peek()));
+        }
+        this.expect('}');
+    }
+    parseOp(kind, isPublic, auth) {
+        const start = this.prev();
+        const name = this.expectIdent('operation name').value;
+        const params = this.parseParams();
+        let returns = null;
+        if (this.accept('->'))
+            returns = this.parseTypeExpr();
+        const clauses = [];
+        this.expect('{');
+        while (!this.is('}')) {
+            if (this.accept(';'))
+                continue;
+            if (this.is('idempotent'))
+                this.error('`idempotent` is not supported in v0.1 — retry semantics come from `job { retry: n }` and `saga`');
+            const key = this.expectIdent('clause').value;
+            if (key === 'on') {
+                if (this.accept('error')) {
+                    const error = this.expectIdent('error name').value;
+                    this.expect(':');
+                    clauses.push({ kind: 'onerror', error, expr: this.parseExpr(), loc: locOf(this.prev()) });
+                    continue;
+                }
+                // `on: alias.topic` — a job consumes this queue topic. Not an
+                // expression: the consumer is wired by the runtime, not the body.
+                this.expect(':');
+                const alias = this.expectIdent('queue alias').value;
+                this.expect('.');
+                const topic = this.expectIdent('topic').value;
+                clauses.push({ kind: 'consume', source: alias + '.' + topic, loc: locOf(this.prev()) });
+                continue;
+            }
+            if (key === 'retry') {
+                this.expect(':');
+                const tok = this.next();
+                const value = Number(tok.value);
+                if (!Number.isInteger(value) || value < 0)
+                    this.error('retry expects a non-negative integer');
+                clauses.push({ kind: 'retry', value, loc: locOf(tok) });
+                continue;
+            }
+            // `saga: name` — a job that drives a declared saga instead of a body.
+            if (key === 'saga') {
+                this.expect(':');
+                clauses.push({ kind: 'saga', name: this.expectIdent('saga name').value, loc: locOf(this.prev()) });
+                continue;
+            }
+            if (key === 'pre' || key === 'post') {
+                this.expect(':');
+                clauses.push({ kind: key, expr: this.parseExpr(), loc: locOf(this.prev()) });
+                continue;
+            }
+            if (key === 'effects') {
+                this.expect(':');
+                const effects = [];
+                // `effects: none` mirrors `errors: none`: an operation that reaches no
+                // capability says so explicitly instead of omitting the clause. It is
+                // an empty allow-list, not a missing one, so A044 still refuses every
+                // io.* call. Before this the parser read `none` as an alias and died on
+                // the next token with "expected '.', got ...".
+                if (this.is('none')) {
+                    this.next();
+                }
+                else {
+                    while (true) {
+                        const alias = this.expectIdent('effect alias').value;
+                        this.expect('.');
+                        const effect = this.expectIdent('effect name').value;
+                        effects.push(alias + '.' + effect);
+                        if (!this.accept(','))
+                            break;
+                    }
+                }
+                clauses.push({ kind: 'effects', names: effects, loc: locOf(this.prev()) });
+                continue;
+            }
+            if (key === 'errors') {
+                this.expect(':');
+                const names = [];
+                if (this.is('none')) {
+                    this.next();
+                }
+                else {
+                    while (true) {
+                        names.push(this.expectIdent('error name').value);
+                        if (!this.accept(','))
+                            break;
+                    }
+                }
+                clauses.push({ kind: 'errors', names, loc: locOf(this.prev()) });
+                continue;
+            }
+            if (key === 'roles') {
+                this.expect(':');
+                const names = [];
+                while (true) {
+                    names.push(this.expectIdent('role name').value);
+                    if (!this.accept(','))
+                        break;
+                }
+                clauses.push({ kind: 'roles', names, loc: locOf(this.prev()) });
+                continue;
+            }
+            if (key === 'owner') {
+                this.expect(':');
+                const param = this.expectIdent('parameter name').value;
+                clauses.push({ kind: 'owner', param, loc: locOf(this.prev()) });
+                continue;
+            }
+            if (key === 'schedule')
+                this.error('`schedule` on an operation is not supported in v0.1 — use a `workflow` trigger');
+            if (key === 'since')
+                this.error('`since` on an operation is not supported in v0.1 — module `meta { since: ... }` carries the version');
+            if (key === 'route') {
+                this.expect(':');
+                const tok = this.next();
+                clauses.push({ kind: key, value: tok.value, loc: locOf(tok) });
+                continue;
+            }
+            if (key === 'file') {
+                this.expect(':');
+                const typeTok = this.next();
+                if (typeTok.kind !== 'string')
+                    this.error('file expects a quoted media type, e.g. file: "text/csv", "report.csv"');
+                const contentType = String(typeTok.value);
+                if (!/^[a-z0-9!#$&^_.+-]+\/[a-z0-9!#$&^_.+-]+$/i.test(contentType)) {
+                    this.error('file: media type must look like text/csv or application/octet-stream');
+                }
+                if (!this.accept(','))
+                    this.error('file also names the download file, e.g. file: "text/csv", "report.csv"');
+                const nameTok = this.next();
+                if (nameTok.kind !== 'string' || String(nameTok.value).trim() === '') {
+                    this.error('file: filename must be a quoted non-empty string');
+                }
+                clauses.push({ kind: 'file', contentType, filename: String(nameTok.value), loc: locOf(typeTok) });
+                continue;
+            }
+            if (key === 'status') {
+                this.expect(':');
+                // `status: 200` is one unnamed outcome; `status: created 201, existed 200`
+                // names each successful answer so the body can pick one (B94).
+                const outcomes = [];
+                const start = this.peek();
+                do {
+                    const first = this.next();
+                    let name = null;
+                    let codeTok = first;
+                    if (first.kind === 'ident') {
+                        name = String(first.value);
+                        codeTok = this.next();
+                    }
+                    if (codeTok.kind !== 'number') {
+                        this.error('status expects a code or a named outcome, e.g. status: 200 or status: created 201, existed 200');
+                    }
+                    const value = Number(codeTok.value);
+                    if (!Number.isInteger(value) || value < 100 || value > 599) {
+                        this.error('status expects an HTTP status code, e.g. status: 200');
+                    }
+                    outcomes.push({ name, value });
+                } while (this.accept(','));
+                clauses.push({ kind: 'status', outcomes, loc: locOf(start) });
+                continue;
+            }
+            if (key === 'set')
+                this.error('`set` on an operation is not supported in v0.1 — the change belongs in the operation body (impl/<op>.mjs) or in `post`');
+            this.error('unknown op clause ' + JSON.stringify(key));
+        }
+        const end = this.expect('}');
+        return { kind, name, isPublic, auth, params, returns, clauses, loc: this.loc(start, end) };
+    }
+    parseParams() {
+        const params = [];
+        this.expect('(');
+        while (!this.is(')')) {
+            params.push(this.parseParam());
+            this.accept(',');
+        }
+        this.expect(')');
+        return params;
+    }
+    parseRules(svc) {
+        this.expect('{');
+        while (!this.is('}')) {
+            if (this.accept('invariant')) {
+                const name = this.parseQName();
+                this.expect(':');
+                const expr = this.parseExpr();
+                svc.rules.push({ kind: 'invariant', name, expr, loc: locOf(this.prev()) });
+                continue;
+            }
+            if (this.accept('atomic')) {
+                const name = this.parseQName();
+                this.expect('{');
+                const steps = [];
+                while (!this.is('}')) {
+                    steps.push(this.expectIdent('step').value);
+                    this.accept(';');
+                    this.accept(',');
+                }
+                this.expect('}');
+                svc.rules.push({ kind: 'atomic', name, steps, loc: locOf(this.prev()) });
+                continue;
+            }
+            if (this.accept('ordering')) {
+                this.expect('{');
+                const pairs = [];
+                while (!this.is('}')) {
+                    const a = this.expectIdent('operation').value;
+                    this.expect('before');
+                    const b = this.expectIdent('operation').value;
+                    pairs.push([a, b]);
+                    this.accept(';');
+                }
+                this.expect('}');
+                svc.rules.push({ kind: 'ordering', pairs, loc: locOf(this.prev()) });
+                continue;
+            }
+            if (this.accept('unique')) {
+                const entity = this.expectIdent('record type').value;
+                this.expect('.');
+                const fields = [];
+                if (this.accept('(')) {
+                    while (!this.is(')')) {
+                        fields.push(this.expectIdent('field').value);
+                        if (!this.accept(','))
+                            break;
+                    }
+                    this.expect(')');
+                }
+                else {
+                    fields.push(this.expectIdent('field').value);
+                    while (this.accept(',')) {
+                        const other = this.expectIdent('record type').value;
+                        this.expect('.');
+                        fields.push(this.expectIdent('field').value);
+                        if (other !== entity)
+                            this.error('a unique tuple must stay on one record type');
+                    }
+                }
+                const path = entity + '.' + (fields.length === 1 ? fields[0] : '(' + fields.join(', ') + ')');
+                svc.rules.push({ kind: 'unique', path, fields, loc: locOf(this.prev()) });
+                continue;
+            }
+            if (this.accept('index')) {
+                const path = this.parseQName();
+                svc.rules.push({ kind: 'index', path, loc: locOf(this.prev()) });
+                continue;
+            }
+            // B100: `store Task -> archive` names the sql alias that holds one
+            // entity. The arrow is the bind arrow: the entity is bound to a store,
+            // not defaulted to whichever alias happens to be listed first.
+            if (this.accept('store')) {
+                const entity = this.expectIdent('record type').value;
+                this.expect('->');
+                const alias = this.expectIdent('sql alias').value;
+                svc.rules.push({ kind: 'store', entity, alias, loc: locOf(this.prev()) });
+                continue;
+            }
+            this.error('unknown rule ' + JSON.stringify(this.peek().value));
+        }
+        this.expect('}');
+    }
+    parseEffects() {
+        const start = this.prev();
+        this.expect('{');
+        const allow = [];
+        const deny = [];
+        const clauseLocs = {};
+        const nameLocs = { allow: [], deny: [] };
+        let target = allow;
+        let targetLocs = nameLocs.allow;
+        while (!this.is('}')) {
+            if (this.accept('allow')) {
+                clauseLocs.allow = locOf(this.prev());
+                target = allow;
+                targetLocs = nameLocs.allow;
+                continue;
+            }
+            if (this.accept('deny')) {
+                clauseLocs.deny = locOf(this.prev());
+                target = deny;
+                targetLocs = nameLocs.deny;
+                continue;
+            }
+            const nameStart = this.peek();
+            // alias.* allows every effect of one capability: the check already
+            // matches it, so the parser must not be the only place that refuses it.
+            if (nameStart.kind === 'ident' && this.peek(1).value === '.' && this.peek(2).value === '*') {
+                this.next();
+                this.expect('.');
+                this.expect('*');
+                target.push(nameStart.value + '.*');
+                targetLocs.push(locOf(nameStart));
+                this.accept(',');
+                continue;
+            }
+            target.push(this.parseQName());
+            targetLocs.push(locOf(nameStart));
+            this.accept(',');
+        }
+        this.expect('}');
+        return { kind: 'effects', allow, deny, clauseLocs, nameLocs, loc: this.loc(start, this.prev()) };
+    }
+    parseExamples(svc) {
+        this.expect('{');
+        while (!this.is('}')) {
+            const start = this.expect('example');
+            const name = this.expectIdent('example name').value;
+            const example = { kind: 'example', name, given: [], when: [], then: [], sectionCloses: {}, loc: locOf(this.prev()) };
+            this.expect('{');
+            while (!this.is('}')) {
+                const section = this.expectIdent('example section').value;
+                if (section !== 'given' && section !== 'when' && section !== 'then') {
+                    this.error('expected given, when or then, got ' + section);
+                }
+                const sectionOpen = this.expect('{');
+                (example.sectionOpens ??= {})[section] = locOf(sectionOpen);
+                const stmts = [];
+                while (!this.is('}')) {
+                    if (this.accept('let')) {
+                        const stmtStart = this.prev();
+                        const varName = this.expectIdent('variable name').value;
+                        this.expect('=');
+                        stmts.push({ kind: 'let', name: varName, expr: this.parseExpr(), loc: locOf(stmtStart) });
+                    }
+                    else {
+                        const stmtStart = this.peek();
+                        stmts.push({ kind: 'expr', expr: this.parseExpr(), loc: locOf(stmtStart) });
+                    }
+                    this.accept(';');
+                }
+                this.expect('}');
+                example.sectionCloses[section] = locOf(this.prev());
+                example[section] = stmts;
+            }
+            const end = this.expect('}');
+            example.loc = this.loc(start, end);
+            svc.examples.push(example);
+        }
+        this.expect('}');
+    }
+    parseBudget() {
+        const start = this.prev();
+        this.expect('{');
+        const items = [];
+        while (!this.is('}')) {
+            const key = this.expectIdent('budget key').value;
+            this.expect(':');
+            let op = null;
+            if (this.is('<=') || this.is('<') || this.is('>=') || this.is('>') || this.is('==')) {
+                op = this.next().value;
+            }
+            const expr = this.parseExpr();
+            items.push({ key, op, expr, loc: locOf(this.prev()) });
+            this.accept(';');
+        }
+        this.expect('}');
+        return { kind: 'budget', items, loc: this.loc(start, this.prev()) };
+    }
+    parseUi() {
+        const start = this.expect('ui');
+        const name = this.expectIdent('ui name').value;
+        const ui = {
+            kind: 'ui', name, impl: 'spa', route: '/', title: null, uses: [],
+            layout: null, history: null, send: null, start: null,
+            join: null, state: null, advance: null, locale: null, locales: null, theme: 'auto', render: 'static',
+            slides: [], clauseLocs: {}, loc: locOf(start),
+        };
+        this.expect('{');
+        while (!this.is('}')) {
+            if (this.is('slide')) {
+                ui.slides.push(this.parseSlide());
+                this.accept(';');
+                continue;
+            }
+            const keyTok = this.expectIdent('ui property');
+            const key = keyTok.value;
+            ui.clauseLocs[key] = locOf(keyTok);
+            if (key === 'uses') {
+                while (true) {
+                    ui.uses.push(this.parseQName());
+                    if (!this.accept(','))
+                        break;
+                }
+                this.accept(';');
+                continue;
+            }
+            this.expect(':');
+            if (key === 'kind' || key === 'impl') {
+                ui.impl = this.expectIdent('ui kind').value;
+            }
+            else if (key === 'route') {
+                ui.route = this.next().value;
+            }
+            else if (key === 'title') {
+                ui.title = this.next().value;
+            }
+            else if (key === 'locale') {
+                const value = this.next();
+                if (value.kind !== 'string')
+                    this.error('locale requires a quoted tag like "en" or "ru-RU"');
+                if (!/^[a-z]{2,3}(-[A-Za-z0-9]{2,8})*$/.test(String(value.value))) {
+                    this.error('locale must be a BCP-47 tag: en, ru, pt-BR');
+                }
+                ui.locale = String(value.value);
+            }
+            else if (key === 'locales') {
+                const value = this.next();
+                if (value.kind !== 'string')
+                    this.error('locales requires a quoted list like "en, ru"');
+                const tags = String(value.value).split(',').map((tag) => tag.trim()).filter(Boolean);
+                if (tags.length === 0)
+                    this.error('locales needs at least one tag');
+                for (const tag of tags) {
+                    if (!/^[a-z]{2,3}(-[A-Za-z0-9]{2,8})*$/.test(tag))
+                        this.error('locales must be BCP-47 tags: en, ru, pt-BR');
+                }
+                if (new Set(tags).size !== tags.length)
+                    this.error('locales repeats a tag');
+                ui.locales = tags;
+            }
+            else if (key === 'layout') {
+                const value = this.expectIdent('ui layout').value;
+                if (value !== 'forms' && value !== 'chat' && value !== 'presentation') {
+                    this.error('layout must be forms, chat or presentation');
+                }
+                ui.layout = value;
+            }
+            else if (key === 'render') {
+                const value = this.expectIdent('ui render').value;
+                if (value !== 'static' && value !== 'ssr') {
+                    this.error('render must be static or ssr');
+                }
+                ui.render = value;
+            }
+            else if (key === 'theme') {
+                const value = this.expectIdent('ui theme').value;
+                if (value !== 'auto' && value !== 'light' && value !== 'dark') {
+                    this.error('theme must be auto, light or dark');
+                }
+                ui.theme = value;
+            }
+            else if (key === 'history' || key === 'send' || key === 'start'
+                || key === 'join' || key === 'state' || key === 'advance') {
+                ui[key] = this.parseQName();
+            }
+            else {
+                // A property the language does not know used to be parsed and thrown
+                // away, so a typo printed clean and vanished on the next `fmt`.
+                throw new ParseError('unknown ui property ' + JSON.stringify(key) + '; expected kind, route, title, layout, locale, locales, theme, render, start, join, state, advance, history, send, uses or slide', locOf(keyTok));
+            }
+            this.accept(';');
+        }
+        const end = this.expect('}');
+        if (ui.locales && ui.locale && !ui.locales.includes(ui.locale)) {
+            this.error('locale must be one of the declared locales');
+        }
+        ui.closeLoc = locOf(end);
+        ui.loc = this.loc(start, end);
+        return ui;
+    }
+    // slide "Title" {
+    //   body: "Slide text"
+    // }
+    parseSlide() {
+        const start = this.expect('slide');
+        const title = this.next();
+        if (title.kind !== 'string')
+            this.error('slide requires a quoted title');
+        let body = null;
+        let bodyLoc;
+        this.expect('{');
+        while (!this.is('}')) {
+            const keyTok = this.expectIdent('slide property');
+            const key = keyTok.value;
+            this.expect(':');
+            const value = this.next();
+            if (key !== 'body') {
+                throw new ParseError('unknown slide property ' + JSON.stringify(key) + '; a slide takes only body', locOf(keyTok));
+            }
+            if (value.kind !== 'string')
+                this.error('slide body must be a quoted string');
+            body = value.value;
+            bodyLoc = locOf(value);
+            this.accept(';');
+        }
+        const end = this.expect('}');
+        return { title: title.value, body, bodyLoc, closeLoc: locOf(end), loc: this.loc(start, end) };
+    }
+    // saga Name {
+    //   step reserve {
+    //     call: reserve            // own op (unqualified)
+    //     compensate: release
+    //   }
+    //   step charge {
+    //     call: Billing.charge     // external service (qualified)
+    //     compensate: Billing.refund
+    //     retry: 3
+    //   }
+    // }
+    parseSaga() {
+        const start = this.prev();
+        const name = this.expectIdent('saga name').value;
+        this.expect('{');
+        const saga = { kind: 'saga', name, steps: [], loc: locOf(start) };
+        while (!this.is('}')) {
+            if (this.accept(';'))
+                continue;
+            this.expect('step');
+            saga.steps.push(this.parseSagaStep());
+        }
+        const end = this.expect('}');
+        // The location covers the whole block, not just the header: a diagnostic
+        // and fmt's closing-brace anchor both need the real end.
+        saga.loc = this.loc(start, end);
+        return saga;
+    }
+    parseSagaStep() {
+        const start = this.prev();
+        const name = this.expectIdent('step name').value;
+        this.expect('{');
+        const step = { name, call: null, compensate: null, retry: null, clauseLocs: {}, loc: locOf(start) };
+        while (!this.is('}')) {
+            if (this.accept(';'))
+                continue;
+            const keyTok = this.expectIdent('step clause');
+            const key = keyTok.value;
+            step.clauseLocs[key] = locOf(keyTok);
+            this.expect(':');
+            if (key === 'call') {
+                step.call = this.parseQName();
+                continue;
+            }
+            if (key === 'compensate') {
+                step.compensate = this.parseQName();
+                continue;
+            }
+            if (key === 'retry') {
+                step.retry = this.parseIntLiteral('retry');
+                continue;
+            }
+            this.error('unexpected saga step clause ' + JSON.stringify(key));
+        }
+        step.closeLoc = locOf(this.expect('}'));
+        return step;
+    }
+    // workflow Name {
+    //   trigger cron("0 3 * * *", tz: "Europe/Moscow")
+    //   overlap: skip
+    //   step collect(day: Day) -> Snapshot {
+    //     call: FileShare.scan
+    //     needs: prepare
+    //     onFail: skip
+    //   }
+    // }
+    parseWorkflow() {
+        const start = this.expect('workflow');
+        const name = this.expectIdent('workflow name').value;
+        this.expect('{');
+        const wf = {
+            kind: 'workflow', name, trigger: null, overlap: null, catchup: null,
+            retry: null, timeout: null, steps: [], clauseLocs: {}, loc: locOf(start),
+        };
+        while (!this.is('}')) {
+            if (this.accept(';'))
+                continue;
+            if (this.is('step')) {
+                wf.steps.push(this.parseWorkflowStep());
+                continue;
+            }
+            if (this.accept('trigger')) {
+                const loc = locOf(this.prev());
+                const trigger = this.parseTrigger();
+                if (wf.trigger) {
+                    (wf.duplicates ??= []).push({ key: 'trigger', loc });
+                    continue;
+                }
+                wf.clauseLocs.trigger = loc;
+                wf.trigger = trigger;
+                continue;
+            }
+            const keyTok = this.expectIdent('workflow clause');
+            const key = keyTok.value;
+            // First clause wins; a copy is recorded for A067 instead of silently
+            // replacing the value the rest of the pipeline already read.
+            const dup = wf.clauseLocs[key] !== undefined;
+            if (dup)
+                (wf.duplicates ??= []).push({ key, loc: locOf(keyTok) });
+            else
+                wf.clauseLocs[key] = locOf(keyTok);
+            this.expect(':');
+            if (key === 'overlap') {
+                const value = this.expectIdent('overlap policy').value;
+                if (value !== 'skip' && value !== 'queue' && value !== 'parallel') {
+                    this.error('overlap must be skip, queue or parallel');
+                }
+                if (!dup)
+                    wf.overlap = value;
+                continue;
+            }
+            if (key === 'catchup') {
+                const value = this.expectIdent('catchup policy').value;
+                if (value !== 'none' && value !== 'last' && value !== 'all') {
+                    this.error('catchup must be none, last or all');
+                }
+                if (!dup)
+                    wf.catchup = value;
+                continue;
+            }
+            if (key === 'retry') {
+                const value = this.parseIntLiteral('retry');
+                if (!dup)
+                    wf.retry = value;
+                continue;
+            }
+            if (key === 'timeout') {
+                const value = this.parseExpr();
+                if (!dup)
+                    wf.timeout = value;
+                continue;
+            }
+            this.error('unexpected workflow clause ' + JSON.stringify(key));
+        }
+        const end = this.expect('}');
+        wf.closeLoc = locOf(end);
+        wf.loc = this.loc(start, end);
+        return wf;
+    }
+    parseWorkflowStep() {
+        const start = this.expect('step');
+        const name = this.expectIdent('step name').value;
+        const params = this.parseParams();
+        let returns = null;
+        if (this.accept('->'))
+            returns = this.parseTypeExpr();
+        this.expect('{');
+        const step = {
+            name, params, returns, call: null, needs: [], effects: [], onFail: null,
+            retry: null, timeout: null, clauseLocs: {}, loc: locOf(start),
+        };
+        while (!this.is('}')) {
+            if (this.accept(';'))
+                continue;
+            const keyTok = this.expectIdent('step clause');
+            const key = keyTok.value;
+            const canonical = canonicalStepClause(key);
+            const dup = step.clauseLocs[canonical] !== undefined;
+            if (dup)
+                (step.duplicates ??= []).push({ key: canonical, loc: locOf(keyTok) });
+            else
+                step.clauseLocs[canonical] = locOf(keyTok);
+            this.expect(':');
+            if (key === 'call') {
+                const value = this.parseQName();
+                if (!dup)
+                    step.call = value;
+                continue;
+            }
+            if (key === 'needs') {
+                const names = [];
+                while (true) {
+                    names.push(this.expectIdent('step name').value);
+                    if (!this.accept(','))
+                        break;
+                }
+                if (!dup)
+                    step.needs = names;
+                continue;
+            }
+            if (key === 'effects') {
+                const effects = [];
+                while (true) {
+                    const alias = this.expectIdent('effect alias').value;
+                    this.expect('.');
+                    const effect = this.expectIdent('effect name').value;
+                    effects.push(alias + '.' + effect);
+                    if (!this.accept(','))
+                        break;
+                }
+                if (!dup)
+                    step.effects = effects;
+                continue;
+            }
+            if (key === 'onFail' || key === 'onfail' || key === 'on_fail') {
+                const value = this.expectIdent('failure policy').value;
+                if (value !== 'stop' && value !== 'skip' && value !== 'retry' && value !== 'continue') {
+                    this.error('onFail must be stop, skip, retry or continue');
+                }
+                if (!dup)
+                    step.onFail = value;
+                continue;
+            }
+            if (key === 'retry') {
+                const value = this.parseIntLiteral('retry');
+                if (!dup)
+                    step.retry = value;
+                continue;
+            }
+            if (key === 'timeout') {
+                const value = this.parseExpr();
+                if (!dup)
+                    step.timeout = value;
+                continue;
+            }
+            this.error('unexpected step clause ' + JSON.stringify(key));
+        }
+        const end = this.expect('}');
+        step.closeLoc = locOf(end);
+        step.loc = this.loc(start, end);
+        return step;
+    }
+    // cron("0 3 * * *", tz: "..."), event(Something), manual, after Cleanup,
+    // after 30s, at(2026-11-18T12:00:05Z)
+    parseTrigger() {
+        const start = this.peek();
+        // `after` takes its argument outside the parentheses: `after Cleanup`
+        // (wait for a job) or `after 30s` (a delay). parseExpr alone would stop
+        // at the bare word and hand `Cleanup`/`30s` to the workflow loop, which
+        // rejected a documented trigger with "unexpected workflow clause".
+        if (start.kind === 'ident' && start.value === 'after' && this.peek(1).kind !== 'punct') {
+            this.next();
+            const value = this.parseExpr();
+            return { kind: 'after', args: [{ value, loc: locOf(start) }], loc: this.loc(start, this.prev()) };
+        }
+        const expr = this.parseExpr();
+        if (expr.kind === 'call' && expr.callee.kind === 'ident') {
+            return { kind: expr.callee.name, args: expr.args, loc: expr.loc };
+        }
+        if (expr.kind === 'ident')
+            return { kind: expr.name, args: [], loc: expr.loc };
+        this.error('trigger must be cron(...), event(...), manual, after <job|duration> or at(<instant>)');
+    }
+    parseIntLiteral(what) {
+        const tok = this.peek();
+        if (tok.kind !== 'number')
+            this.error(what + ' must be a number');
+        this.next();
+        return Number(tok.value);
+    }
+    parseEnvironment() {
+        const start = this.expect('environment');
+        const name = this.expectIdent('environment name').value;
+        this.expect('{');
+        const binds = [];
+        let deploy = null;
+        while (!this.is('}')) {
+            if (this.accept('bind')) {
+                const bindStart = this.prev();
+                const alias = this.expectIdent('alias').value;
+                this.expect('->');
+                const provider = this.parseQName();
+                const args = {};
+                if (this.accept('(')) {
+                    while (!this.is(')')) {
+                        const key = this.expectIdent('binding argument').value;
+                        this.expect(':');
+                        args[key] = this.parseExpr();
+                        this.accept(',');
+                    }
+                    this.expect(')');
+                }
+                const guarantees = [];
+                if (this.accept('guarantees')) {
+                    this.expect('[');
+                    while (!this.is(']')) {
+                        guarantees.push(this.expectIdent('guarantee').value);
+                        this.accept(',');
+                    }
+                    this.expect(']');
+                }
+                binds.push({ kind: 'bind', alias, provider, args, guarantees, loc: this.loc(bindStart, this.prev()) });
+                continue;
+            }
+            if (this.accept('deploy')) {
+                const deployStart = this.prev();
+                const provider = this.expectIdent('deploy provider').value;
+                const args = {};
+                if (this.accept('(')) {
+                    while (!this.is(')')) {
+                        const key = this.expectIdent('deploy argument').value;
+                        this.expect(':');
+                        args[key] = this.parseExpr();
+                        this.accept(',');
+                    }
+                    this.expect(')');
+                }
+                deploy = { kind: 'deploy', provider, args, loc: this.loc(deployStart, this.prev()) };
+                continue;
+            }
+            this.error('unexpected environment member ' + JSON.stringify(this.peek().value));
+        }
+        const end = this.expect('}');
+        return { kind: 'environment', name, binds, deploy, loc: this.loc(start, end) };
+    }
+    // ---------- expressions ----------
+    parseExpr() { return this.parseOr(); }
+    parseOr() {
+        let left = this.parseAnd();
+        while (this.is('||')) {
+            const op = this.next().value;
+            left = this.binary(op, left, this.parseAnd());
+        }
+        return left;
+    }
+    parseAnd() {
+        let left = this.parseEquality();
+        while (this.is('&&')) {
+            const op = this.next().value;
+            left = this.binary(op, left, this.parseEquality());
+        }
+        return left;
+    }
+    parseEquality() {
+        let left = this.parseCompare();
+        while (this.is('==') || this.is('!=') || this.is('is')) {
+            const op = this.next().value;
+            if (op === 'is') {
+                const errName = this.expectIdent('error name').value;
+                left = { kind: 'is', expr: left, error: errName, loc: this.locOfList(left) };
+                continue;
+            }
+            left = this.binary(op, left, this.parseCompare());
+        }
+        return left;
+    }
+    parseCompare() {
+        let left = this.parseAdd();
+        while (this.is('<') || this.is('>') || this.is('<=') || this.is('>=') || this.is('in')) {
+            const op = this.next().value;
+            left = this.binary(op, left, this.parseAdd());
+        }
+        return left;
+    }
+    parseAdd() {
+        let left = this.parseMul();
+        while (this.is('+') || this.is('-')) {
+            const op = this.next().value;
+            left = this.binary(op, left, this.parseMul());
+        }
+        return left;
+    }
+    parseMul() {
+        let left = this.parseUnary();
+        while (this.is('*') || this.is('/') || this.is('%')) {
+            const op = this.next().value;
+            left = this.binary(op, left, this.parseUnary());
+        }
+        return left;
+    }
+    parseUnary() {
+        if (this.is('!') || this.is('-')) {
+            const start = this.peek();
+            const op = this.next().value;
+            return { kind: 'unary', op, operand: this.parseUnary(), loc: this.locOfList(start) };
+        }
+        return this.parsePostfix();
+    }
+    parsePostfix() {
+        let expr = this.parseAtom();
+        while (true) {
+            if (this.accept('.')) {
+                const prop = this.expectIdent('property').value;
+                expr = { kind: 'member', object: expr, property: prop, loc: this.locOfList(expr) };
+                continue;
+            }
+            if (this.is('(')) {
+                const args = this.parseArgs();
+                expr = { kind: 'call', callee: expr, args, loc: this.locOfList(expr) };
+                continue;
+            }
+            if (this.accept('[')) {
+                const index = this.parseExpr();
+                this.expect(']');
+                expr = { kind: 'call', callee: { kind: 'member', object: expr, property: '[]', loc: this.locOfList(expr) }, args: [{ value: index, loc: this.locOfList(index) }], loc: this.locOfList(expr) };
+                continue;
+            }
+            break;
+        }
+        return expr;
+    }
+    parseArgs() {
+        const args = [];
+        this.expect('(');
+        while (!this.is(')')) {
+            const start = this.peek();
+            if (this.peek().kind === 'ident' && this.peek(1).value === ':') {
+                const name = this.next().value;
+                this.expect(':');
+                args.push({ name, value: this.parseExpr(), loc: locOf(start) });
+            }
+            else {
+                args.push({ value: this.parseExpr(), loc: locOf(start) });
+            }
+            this.accept(',');
+        }
+        this.expect(')');
+        return args;
+    }
+    parseAtom() {
+        const tok = this.peek();
+        if (tok.kind === 'string') {
+            this.next();
+            return { kind: 'literal', value: tok.value, raw: tok.raw, loc: locOf(tok) };
+        }
+        if (tok.kind === 'datetime') {
+            // Kept as a string with its original text: the emitter writes the
+            // instant into the manifest, fmt prints it back without quotes.
+            this.next();
+            return { kind: 'literal', value: tok.value, raw: tok.raw, loc: locOf(tok) };
+        }
+        if (tok.kind === 'number') {
+            this.next();
+            const m = /^([0-9.]+)([a-zA-Z]+)?$/.exec(tok.value);
+            if (m && m[2]) {
+                return { kind: 'duration', value: Number(m[1]), unit: m[2], loc: locOf(tok) };
+            }
+            return { kind: 'literal', value: Number(tok.value), raw: tok.raw, loc: locOf(tok) };
+        }
+        if (tok.kind === 'ident') {
+            if (tok.value === 'true' || tok.value === 'false') {
+                this.next();
+                return { kind: 'literal', value: tok.value === 'true', raw: tok.value, loc: locOf(tok) };
+            }
+            if (tok.value === 'null') {
+                this.next();
+                return { kind: 'literal', value: null, raw: 'null', loc: locOf(tok) };
+            }
+            this.next();
+            return { kind: 'ident', name: tok.value, loc: locOf(tok) };
+        }
+        if (this.is('{')) {
+            // A record literal: { member: "ann", age: 3 }. It is the direct form of a
+            // record-typed parameter, so an example does not need a fake operation
+            // to produce one.
+            const recordLoc = locOf(tok);
+            this.next();
+            const fields = [];
+            while (!this.is('}')) {
+                const fieldName = this.expectIdent('field').value;
+                this.expect(':');
+                fields.push({ name: fieldName, value: this.parseExpr(), loc: locOf(this.prev()) });
+                if (!this.accept(','))
+                    break;
+            }
+            this.expect('}');
+            return { kind: 'record', fields, loc: recordLoc };
+        }
+        if (this.is('[')) {
+            // A list literal: ["ann", "bob"]. It is the one value shape a list<T>
+            // parameter can carry in an example, so the parser has to know it.
+            const loc = locOf(tok);
+            this.next();
+            const items = [];
+            while (!this.is(']')) {
+                items.push(this.parseExpr());
+                if (!this.accept(','))
+                    break;
+            }
+            this.expect(']');
+            return { kind: 'list', items, loc };
+        }
+        if (this.accept('(')) {
+            const expr = this.parseExpr();
+            this.expect(')');
+            return expr;
+        }
+        this.error('unexpected token in expression ' + this.describe(tok));
+    }
+    binary(op, left, right) {
+        return { kind: 'binary', op, left, right, loc: this.loc2(left.loc, right.loc) };
+    }
+    // ---------- helpers ----------
+    parseQName() {
+        let name = this.expectIdent('name').value;
+        while (this.is('.') && this.peek(1).kind === 'ident') {
+            this.next();
+            name += '.' + this.next().value;
+        }
+        return name;
+    }
+    peek(offset = 0) { return this.tokens[Math.min(this.pos + offset, this.tokens.length - 1)]; }
+    next() { return this.tokens[Math.min(this.pos++, this.tokens.length - 1)]; }
+    prev() { return this.tokens[Math.max(0, this.pos - 1)]; }
+    is(value) { const t = this.peek(); return t.kind !== 'eof' && t.value === value; }
+    accept(value) { if (!this.is(value))
+        return false; this.pos++; return true; }
+    // A token echoed back in an error is `""` at end of file, which reads like a
+    // typo in the message rather than a truncated spec. Name it once here.
+    describe(tok) {
+        return tok.kind === 'eof' ? 'end of file' : JSON.stringify(tok.value);
+    }
+    expect(value) {
+        if (!this.is(value))
+            this.error('expected ' + JSON.stringify(value) + ', got ' + this.describe(this.peek()));
+        return this.next();
+    }
+    expectIdent(what) {
+        const tok = this.peek();
+        if (tok.kind !== 'ident')
+            this.error('expected ' + what + ', got ' + this.describe(tok));
+        this.pos++;
+        return tok;
+    }
+    error(message) {
+        throw new ParseError(message, locOf(this.peek()));
+    }
+    loc(start, end) {
+        const a = locOf(start);
+        const b = locOf(end);
+        return { ...a, endLine: b.endLine, endCol: b.endCol, end: b.end };
+    }
+    loc2(a, b) {
+        return { ...a, endLine: b.endLine, endCol: b.endCol, end: b.end };
+    }
+    locOfList(expr) {
+        return 'loc' in expr ? expr.loc : locOf(expr);
+    }
+}

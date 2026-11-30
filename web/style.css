@@ -270,3 +270,8 @@ pre.source span { white-space: pre; }
 .add-form button.save:disabled { opacity: 0.4; cursor: default; }
 
 #counts .muted { color: #5b6272; font-size: 10px; letter-spacing: 0.2px; }
+
+/* The static build has no server: the spec lives in the tab, so the header gets
+   a file picker and a save button, and nothing else changes. */
+html:not(.static) .static-only { display: none; }
+#sample, #env { max-width: 190px; }
