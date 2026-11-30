@@ -4,6 +4,7 @@
 
 import { renderSvg, colorFor, edgeColor, kindLabel } from '../src/svg.mjs';
 import { createBackend } from './backend.js';
+import { buildHash, decodeSpec, encodeSpec, readHash } from './share.js';
 
 const state = {
   data: null,
@@ -19,13 +20,18 @@ const state = {
   drag: null,
 };
 
+// A handle for debugging and for the odd console poke: the canvas state is
+// otherwise invisible from outside the module.
+window.__studio = state;
+
 const $ = (sel) => document.querySelector(sel);
 
 init();
 
 async function init() {
   let data;
-  state.backend = await createBackend();
+  const shared = await readSharedSpec();
+  state.backend = await createBackend(shared ? { source: shared.text, name: shared.name } : {});
   try {
     // ?env=prod makes a link shareable; the value is validated by the server.
     const search = new URLSearchParams(location.search);
@@ -82,6 +88,9 @@ function fillEnvironments(data) {
 
 function applyPayload(data) {
   state.data = data;
+  // The address bar is the only place this text survives a refresh in a static
+  // build, so it follows every accepted change (debounced, and cached).
+  if (state.backend && state.backend.mode === 'static') syncHash();
   state.env = data.env ?? 'all';
   state.refs = data.refs === true;
   const refsButton = $('#refs');
@@ -397,6 +406,7 @@ function initStatic() {
     }
   });
 
+  $('#share').addEventListener('click', () => shareLink());
   $('#open-file').addEventListener('click', () => $('#file').click());
   $('#file').addEventListener('change', async (event) => {
     const file = event.target.files?.[0];
@@ -425,6 +435,71 @@ function initStatic() {
 
   if (!state.data.diagnostics || state.data.diagnostics.length === 0) {
     banner('Static build: the compiler runs in this tab. Edits stay here until you download the .arc file.');
+  }
+}
+
+// --------------------------------------------------------------------- sharing
+// The fragment is the document. On Pages there is nowhere else to keep the spec
+// between two visits, so the link carries it: deflate, base64url, '#s=...'. It
+// is also why a refresh never loses an edit.
+async function readSharedSpec() {
+  const params = readHash(location.hash);
+  const payload = params.get('s');
+  if (!payload) return null;
+  if (!window.ARCOD_STATIC) return null;
+  try {
+    const text = await decodeSpec(payload);
+    return { text, name: 'shared.arc' };
+  } catch (error) {
+    banner('This link could not be decoded: ' + error.message, 'error');
+    return null;
+  }
+}
+
+let hashTimer = null;
+let encoded = { text: null, payload: null };
+
+async function encodeCached(text) {
+  if (encoded.text === text && encoded.payload) return encoded.payload;
+  const payload = await encodeSpec(text);
+  encoded = { text, payload };
+  return payload;
+}
+
+function syncHash() {
+  if (!state.backend) return;
+  clearTimeout(hashTimer);
+  hashTimer = setTimeout(writeHash, 300);
+}
+
+async function writeHash() {
+  const node = state.selected ?? null;
+  let spec = null;
+  if (state.backend.mode === 'static' && state.backend.text) {
+    try {
+      spec = await encodeCached(state.backend.text);
+    } catch {
+      spec = null;
+    }
+  }
+  const hash = spec || node ? buildHash({ spec, node }) : '';
+  const next = location.pathname + location.search + hash;
+  if (location.pathname + location.search + location.hash !== next) history.replaceState(null, '', next);
+}
+
+async function shareLink() {
+  clearTimeout(hashTimer);
+  await writeHash();
+  const url = location.href;
+  try {
+    await navigator.clipboard.writeText(url);
+  } catch {
+    /* clipboard is a permission, the address bar already has the link */
+  }
+  if (url.length > 12000) {
+    banner('Link copied, but it is ' + url.length + ' characters — some chat apps will cut it', 'warn');
+  } else {
+    banner('Link copied: the whole spec is in it, nothing is uploaded anywhere', 'info');
   }
 }
 
@@ -508,16 +583,14 @@ function select(id, opts = {}) {
       }
     }
   }
-  if (opts.hash !== false) {
-    history.replaceState(null, '', '#' + new URLSearchParams({ n: id }).toString());
-  }
+  if (opts.hash !== false) syncHash();
   renderAside(node);
 }
 
 function clearSelection() {
   state.selected = null;
   for (const el of state.nodeEls.values()) el.classList.remove('selected');
-  history.replaceState(null, '', location.pathname + location.search);
+  syncHash();
   $('#aside').innerHTML =
     '<p class="empty">Pick a node. The canvas is a projection of the <code>.arc</code> file — it never becomes the source of truth.</p>';
 }

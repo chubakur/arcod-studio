@@ -57,3 +57,16 @@ test('a valid clause edit lands and a broken one does not', { skip }, async () =
   assert.equal(bad.ok, false);
   assert.equal(backend.text, before);
 });
+
+test('an edit answers in the view the canvas was in', { skip }, async () => {
+  const { createStaticBackend } = await import('../web/static-backend.mjs');
+  const backend = createStaticBackend({ source: readFileSync(SOURCE, 'utf8'), name: 'main.arc' });
+  const initial = await backend.load('all', 'auto');
+  assert.equal(initial.refs, true, 'tasks has no flow edges, so refs are on');
+  const result = await backend.edit({ nodeId: 'op:TaskBoard.create', field: 'route', value: 'POST /v9/x' });
+  assert.equal(result.ok, true, result.error);
+  // The payload an edit returns becomes the canvas: losing refs here would make
+  // the picture jump on every save.
+  assert.equal(result.payload.refs, true);
+  assert.equal(result.payload.layout.nodes.length, initial.layout.nodes.length);
+});

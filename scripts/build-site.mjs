@@ -69,8 +69,6 @@ const stamp = createHash('sha256')
   .slice(0, 8);
 
 const html = readFileSync(join(ROOT, 'web', 'index.html'), 'utf8')
-  .replace('href="web/style.css"', 'href="web/style.css?v=' + stamp + '"')
-  .replace('src="web/app.js"', 'src="web/app.js?v=' + stamp + '"')
   .replace(
     '    <script type="module" src="web/app.js"></script>',
     '    <script>window.ARCOD_STATIC = true;window.ARCOD_NAME=' +
@@ -81,7 +79,11 @@ const html = readFileSync(join(ROOT, 'web', 'index.html'), 'utf8')
       JSON.stringify(entries) +
       ';</script>\n    <script type="module" src="web/app.js"></script>',
   )
-  .replace('<title>arcod studio</title>', '<title>arcod studio — online</title>');
+  .replace('<title>arcod studio</title>', '<title>arcod studio — online</title>')
+  // Stamp after the boot script is injected: matching the script tag by its exact
+  // src would silently stop matching once a ?v= is added.
+  .replace('href="web/style.css"', 'href="web/style.css?v=' + stamp + '"')
+  .replace('src="web/app.js"', 'src="web/app.js?v=' + stamp + '"');
 
 writeFileSync(join(OUT, 'index.html'), html);
 

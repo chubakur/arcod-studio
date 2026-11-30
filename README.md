@@ -32,6 +32,16 @@ What changes without a server:
 | impl files | checked | not visible, so W018 is not reported |
 | samples | any path | the six bundled specs |
 
+### Sharing a link
+
+`share` copies a URL that **contains the spec**: the text is deflated and
+base64url-encoded into the fragment (`#s=1z...`). The fragment is never sent to
+the server, so a whole module can live there, and a refresh restores what you
+were looking at — the address bar follows every accepted edit.
+
+A ~4 kB spec becomes a ~1.5 kB link; the studio warns once a link passes 12 000
+characters, because chat clients cut those.
+
 Rebuild the site with:
 
 ```bash

@@ -27,6 +27,10 @@ const BROWSER_BLIND = new Set(['W018']);
 export function createStaticBackend({ source, name = 'main.arc' }) {
   let text = String(source ?? '');
   let fileName = name;
+  // What the canvas is currently looking at. An edit answers with a payload, and
+  // that payload has to be in the same view the user was in — otherwise saving a
+  // clause would silently drop the reference layer.
+  let view = { env: 'all', refs: 'auto' };
   const listeners = new Set();
 
   const currentAst = () => {
@@ -114,7 +118,10 @@ export function createStaticBackend({ source, name = 'main.arc' }) {
     }
     text = next;
     emit();
-    return { status: 200, body: { ok: true, changed: true, diagnostics, payload: payloadFor(env ?? 'all'), ...extra } };
+    return {
+      status: 200,
+      body: { ok: true, changed: true, diagnostics, payload: payloadFor(env ?? view.env, view.refs), ...extra },
+    };
   }
 
   function emit() {
@@ -130,7 +137,8 @@ export function createStaticBackend({ source, name = 'main.arc' }) {
       return () => listeners.delete(listener);
     },
     load(env, refs) {
-      return Promise.resolve(payloadFor(env ?? 'all', refs === undefined ? 'auto' : refs));
+      view = { env: env ?? 'all', refs: refs === undefined ? 'auto' : refs };
+      return Promise.resolve(payloadFor(view.env, view.refs));
     },
     edit(request) {
       const { nodeId, field, value, env } = request ?? {};
@@ -152,7 +160,7 @@ export function createStaticBackend({ source, name = 'main.arc' }) {
         return Promise.resolve(fail(error.message));
       }
       if (!edited.changed) {
-        return Promise.resolve({ status: 200, body: { ok: true, changed: false, payload: payloadFor(env ?? 'all') } });
+        return Promise.resolve({ status: 200, body: { ok: true, changed: false, payload: payloadFor(env ?? view.env, view.refs) } });
       }
       const result = commit(spliceModule(text, hit.member.loc, edited.text), env, {
         before: edited.before,
@@ -177,7 +185,7 @@ export function createStaticBackend({ source, name = 'main.arc' }) {
         return Promise.resolve(fail(error.message));
       }
       if (!renamed.changed) {
-        return Promise.resolve({ status: 200, body: { ok: true, changed: false, payload: payloadFor(env ?? 'all') } });
+        return Promise.resolve({ status: 200, body: { ok: true, changed: false, payload: payloadFor(env ?? view.env, view.refs) } });
       }
       const kind = /^(job|op):/.exec(nodeId)[1];
       const result = commit(renamed.text, env, {
