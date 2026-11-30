@@ -11,7 +11,15 @@ import { fileURLToPath } from 'node:url';
 import { buildGraph } from '../src/graph.mjs';
 import { layoutGraph } from '../src/layout.mjs';
 import { renderSvg } from '../src/svg.mjs';
-import { addOperation, applyEdit, deleteOperation, isEditable, spliceModule } from '../src/edit.mjs';
+import {
+  addOperation,
+  addService,
+  applyEdit,
+  deleteOperation,
+  isEditable,
+  renameOperation,
+  spliceModule,
+} from '../src/edit.mjs';
 
 const ROOT = resolve(dirname(fileURLToPath(import.meta.url)), '..');
 const USAGE = `arcod-graph — draw an .arc spec
@@ -23,6 +31,7 @@ Options
   --svg <file>      write a standalone SVG of the same layout
   --serve [port]    serve the viewer on http://localhost:<port> (default 8177)
   --env <name>      project one environment's providers (default: all)
+  --refs            also draw capabilities, providers and types (default: off)
   --stdout          print the graph JSON instead of writing it
   --check           pass --check to the compiler (default: on)
 
@@ -31,7 +40,7 @@ ARCOD_BIN, or on PATH.
 `;
 
 const argv = process.argv.slice(2);
-const flags = { out: 'graph.json', svg: null, serve: null, stdout: false, check: true, env: 'all' };
+const flags = { out: 'graph.json', svg: null, serve: null, stdout: false, check: true, env: 'all', refs: false };
 let spec = null;
 
 for (let i = 0; i < argv.length; i += 1) {
@@ -61,6 +70,8 @@ for (let i = 0; i < argv.length; i += 1) {
     flags.env = argv[++i];
   } else if (arg.startsWith('--env=')) {
     flags.env = arg.slice(6);
+  } else if (arg === '--refs') {
+    flags.refs = true;
   } else if (arg === '--stdout') {
     flags.stdout = true;
   } else if (arg === '--no-check') {
@@ -160,13 +171,14 @@ const fileText = (() => {
 
 // The same projection and layout serve the one-shot export and every request of
 // --serve, so the picture cannot differ between the two.
-function makePayload(env) {
+function makePayload(env, refs) {
   const graph = buildGraph(ast, { types: true, env: env === 'all' ? undefined : env });
-  const layout = layoutGraph(graph);
+  const layout = layoutGraph(graph, { refs });
   return {
     generatedAt: new Date().toISOString(),
     spec: specPath,
     env,
+    refs,
     environments,
     module: graph.module,
     nodes: graph.nodes,
@@ -184,9 +196,10 @@ function makePayload(env) {
 }
 
 const cache = new Map();
-const payloadFor = (env) => {
-  if (!cache.has(env)) cache.set(env, makePayload(env));
-  return cache.get(env);
+const payloadFor = (env, refs = flags.refs) => {
+  const key = env + (refs ? '|refs' : '');
+  if (!cache.has(key)) cache.set(key, makePayload(env, refs));
+  return cache.get(key);
 };
 
 const payload = payloadFor(flags.env);
@@ -201,7 +214,7 @@ if (flags.stdout) {
 
 if (flags.svg) {
   const graph = buildGraph(ast, { types: true, env: flags.env === 'all' ? undefined : flags.env });
-  const svg = renderSvg(graph, layoutGraph(graph), { background: '#0f1117' });
+  const svg = renderSvg(graph, layoutGraph(graph, { refs: flags.refs }), { background: '#0f1117', refs: flags.refs });
   writeFileSync(resolve(flags.svg), svg);
   console.error('arcod-graph: svg -> ' + resolve(flags.svg));
 }
@@ -424,6 +437,63 @@ async function handleDeleteOp(request) {
   return result;
 }
 
+// Renaming is still a range edit: the declaration token and every reference to
+// it are rewritten together, and the compiler decides whether the result holds.
+async function handleRename(request) {
+  const parsed = parseNodeId(request?.nodeId);
+  if (!parsed) return { status: 400, body: { ok: false, error: 'unknown node id: ' + request?.nodeId } };
+
+  let fresh;
+  try {
+    fresh = compileAst();
+  } catch (error) {
+    return { status: 500, body: { ok: false, error: 'compiler failed: ' + error.message } };
+  }
+  const service = (fresh.services ?? []).find((s) => s.name === parsed.service);
+  const member = (service?.contract ?? []).find((m) => m.name === parsed.name);
+  if (!service || !member) {
+    return { status: 404, body: { ok: false, error: 'no such operation: ' + request.nodeId } };
+  }
+
+  const file = resolveSpecPath(fresh);
+  const source = readFileSync(file, 'utf8');
+  let renamed;
+  try {
+    renamed = renameOperation(source, service, member, request.name);
+  } catch (error) {
+    return { status: 400, body: { ok: false, error: error.message } };
+  }
+  if (!renamed.changed) {
+    return { status: 200, body: { ok: true, changed: false, payload: payloadFor(wantedEnv(request?.env)) } };
+  }
+
+  const result = commit(source, file, renamed.text, wantedEnv(request?.env));
+  if (result.body.ok) {
+    result.body.renamed = { from: request.nodeId, to: parsed.kind + ':' + parsed.service + '.' + renamed.to };
+  }
+  return result;
+}
+
+async function handleAddService(request) {
+  let fresh;
+  try {
+    fresh = compileAst();
+  } catch (error) {
+    return { status: 500, body: { ok: false, error: 'compiler failed: ' + error.message } };
+  }
+  const file = resolveSpecPath(fresh);
+  const source = readFileSync(file, 'utf8');
+  let addition;
+  try {
+    addition = addService(source, fresh, { name: request?.name, route: request?.route });
+  } catch (error) {
+    return { status: 400, body: { ok: false, error: error.message } };
+  }
+  const result = commit(source, file, addition.text, wantedEnv(request?.env));
+  if (result.body.ok) result.body.added = addition.added;
+  return result;
+}
+
 function wantedEnv(env) {
   return env && env !== 'all' && environments.includes(env) ? env : 'all';
 }
@@ -453,6 +523,8 @@ if (flags.serve) {
           if (url.pathname === '/api/edit') result = await handleEdit(body);
           else if (url.pathname === '/api/add-op') result = await handleAddOp(body);
           else if (url.pathname === '/api/delete-op') result = await handleDeleteOp(body);
+          else if (url.pathname === '/api/rename') result = await handleRename(body);
+          else if (url.pathname === '/api/add-service') result = await handleAddService(body);
           else result = { status: 404, body: { ok: false, error: 'unknown endpoint: ' + url.pathname } };
         } catch (error) {
           result = { status: 400, body: { ok: false, error: error.message } };
@@ -467,13 +539,15 @@ if (flags.serve) {
       // hide: positions move with the node set, and a hidden provider must not
       // leave a hole where it used to be.
       const env = url.searchParams.get('env') ?? flags.env;
+      const refsParam = url.searchParams.get('refs');
+      const refs = refsParam == null ? flags.refs : refsParam !== 'off';
       if (env !== 'all' && !environments.includes(env)) {
         res.writeHead(400, { 'content-type': 'application/json; charset=utf-8' });
         res.end(JSON.stringify({ error: 'unknown environment: ' + env, environments }));
         return;
       }
       res.writeHead(200, { 'content-type': 'application/json; charset=utf-8', 'cache-control': 'no-store' });
-      res.end(JSON.stringify(payloadFor(env)));
+      res.end(JSON.stringify(payloadFor(env, refs)));
       return;
     }
     const rel = url.pathname === '/' ? 'web/index.html' : url.pathname.replace(/^\/+/, '');

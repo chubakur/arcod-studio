@@ -102,7 +102,7 @@ header button.on { border-color: var(--accent); color: var(--accent); }
 #stage svg .node.dim { opacity: 0.18; }
 #stage svg .node.hit rect:first-of-type { filter: drop-shadow(0 0 6px rgba(124,156,255,0.7)); }
 #stage svg .edge.dim { opacity: 0.08; }
-#stage.hide-types .node.kind-type, #stage.hide-types .edge.kind-type { display: none; }
+
 
 #banner {
   position: absolute;
@@ -268,3 +268,5 @@ pre.source span { white-space: pre; }
 .add-form > button.save:hover:not(:disabled) { border-color: var(--accent); color: var(--accent); }
 .add-form button.save.danger { border-color: #a33; color: #ff8f8f; }
 .add-form button.save:disabled { opacity: 0.4; cursor: default; }
+
+#counts .muted { color: #5b6272; font-size: 10px; letter-spacing: 0.2px; }

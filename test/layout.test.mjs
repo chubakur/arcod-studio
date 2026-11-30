@@ -9,7 +9,7 @@ test('kinds read left to right: service, op, capability, provider', () => {
     nodes: [node('svc:S', 'service'), node('op:S.a', 'op'), node('cap:kv', 'capability'), node('prov:dev:redis', 'provider')],
     edges: [],
     groups: [{ id: 'svc:S', kind: 'service', name: 'S' }],
-  });
+  }, { refs: true });
   const x = (id) => layout.nodes.find((n) => n.id === id).x;
   assert.ok(x('svc:S') < x('op:S.a'));
   assert.ok(x('op:S.a') < x('cap:kv'));
@@ -68,16 +68,19 @@ test('a cycle cannot stall the layout', () => {
 });
 
 test('rails spread over the lane band', () => {
-  const layout = layoutGraph({
-    nodes: [
-      node('svc:A', 'service', 'svc:A'),
-      node('cap:kv', 'capability'),
-      node('cap:ids', 'capability'),
-      node('cap:queue', 'capability'),
-    ],
-    edges: [],
-    groups: [{ id: 'svc:A', kind: 'service', name: 'A' }],
-  });
+  const layout = layoutGraph(
+    {
+      nodes: [
+        node('svc:A', 'service', 'svc:A'),
+        node('cap:kv', 'capability'),
+        node('cap:ids', 'capability'),
+        node('cap:queue', 'capability'),
+      ],
+      edges: [],
+      groups: [{ id: 'svc:A', kind: 'service', name: 'A' }],
+    },
+    { refs: true },
+  );
   const caps = layout.nodes.filter((n) => n.kind === 'capability');
   assert.equal(caps.length, 3);
   assert.equal(new Set(caps.map((n) => n.x)).size, 1, 'one rail column');
@@ -101,4 +104,62 @@ test('an empty module lays out without NaN', () => {
   assert.equal(layout.nodes.length, 0);
   assert.ok(Number.isFinite(layout.width) && Number.isFinite(layout.height));
   assert.ok(layout.width > 0 && layout.height > 0);
+});
+
+// ------------------------------------------------------- the reference layer
+const module_ = () => ({
+  nodes: [
+    node('svc:A', 'service', 'svc:A'),
+    node('op:A.a', 'op', 'svc:A'),
+    node('op:A.b', 'op', 'svc:A'),
+    node('cap:kv', 'capability'),
+    node('prov:dev:redis', 'provider'),
+    node('type:Task', 'type'),
+  ],
+  edges: [
+    { id: 'e1', from: 'svc:A', to: 'cap:kv', kind: 'uses' },
+    { id: 'e2', from: 'op:A.a', to: 'cap:kv', kind: 'effect' },
+    { id: 'e3', from: 'cap:kv', to: 'prov:dev:redis', kind: 'bind' },
+    { id: 'e4', from: 'op:A.a', to: 'type:Task', kind: 'type' },
+    { id: 'e5', from: 'op:A.a', to: 'op:A.b', kind: 'calls' },
+  ],
+  groups: [{ id: 'svc:A', kind: 'service', name: 'A' }],
+});
+
+test('by default the canvas is flow only: no capabilities, providers or types', () => {
+  const layout = layoutGraph(module_());
+  const kinds = layout.nodes.map((n) => n.kind).sort();
+  assert.deepEqual(kinds, ['op', 'op', 'service']);
+  assert.deepEqual(layout.edges.map((e) => e.kind), ['calls']);
+});
+
+test('the reference layer is one flag away, and keeps every relation', () => {
+  const layout = layoutGraph(module_(), { refs: true });
+  assert.equal(layout.nodes.length, 6);
+  const kinds = layout.edges.map((e) => e.kind).sort();
+  assert.deepEqual(kinds, ['bind', 'calls', 'effect', 'type', 'uses']);
+});
+
+test('hiding the reference layer narrows the picture instead of leaving a gap', () => {
+  const flow = layoutGraph(module_());
+  const full = layoutGraph(module_(), { refs: true });
+  assert.ok(flow.width < full.width);
+  // every flow node keeps its column, so a lane does not jump when refs come back
+  const a = flow.nodes.find((n) => n.id === 'op:A.a');
+  const b = full.nodes.find((n) => n.id === 'op:A.a');
+  assert.equal(a.x, b.x);
+});
+
+test('an external call is flow, not a rail: it survives the refs layer being off', () => {
+  const graph = {
+    nodes: [node('wf:W', 'workflow', 'wf:W'), node('step:W.s', 'step', 'wf:W'), node('op:X.y', 'external')],
+    edges: [
+      { id: 'e1', from: 'wf:W', to: 'step:W.s', kind: 'seq' },
+      { id: 'e2', from: 'step:W.s', to: 'op:X.y', kind: 'calls' },
+    ],
+    groups: [{ id: 'wf:W', kind: 'workflow', name: 'W' }],
+  };
+  const layout = layoutGraph(graph);
+  assert.equal(layout.nodes.length, 3);
+  assert.equal(layout.edges.length, 2);
 });

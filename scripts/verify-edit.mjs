@@ -102,6 +102,40 @@ try {
   check('the operation can be removed again', removed.status === 200 && removed.body.ok === true, removed.body.error);
   check('the block is gone', !afterRemoval.includes('studioProbe'));
   check('add then delete restores the file byte for byte', afterRemoval === baseline);
+
+  // ---- rename rewrites the declaration and its references
+  // A single-line return type: replacing a multi-line record is a legitimate
+  // multi-line diff, and this check is about the line, not the type.
+  const opNode = graph.nodes.find(
+    (n) => n.kind === 'op' && n.details?.route && n.details?.returns && !n.details.returns.includes('{'),
+  );
+  const oldName = opNode.label;
+  const renamed = await post2('/api/rename', { nodeId: opNode.id, name: oldName + 'Renamed' });
+  const afterRename = readFileSync(specFile, 'utf8');
+  check('a rename is accepted', renamed.status === 200 && renamed.body.ok === true, renamed.body.error);
+  check('the declaration carries the new name', afterRename.includes('op ' + oldName + 'Renamed('));
+  check('the old name is gone from the source', !new RegExp('\\b' + oldName + '\\b(?!Renamed)').test(afterRename));
+  const restored = await post2('/api/rename', { nodeId: renamed.body.renamed.to, name: oldName });
+  check('renaming back restores the file', readFileSync(specFile, 'utf8') === baseline);
+
+  // ---- returns is a header edit, not a clause
+  const beforeReturns = readFileSync(specFile, 'utf8');
+  const typed = await post2('/api/edit', { nodeId: opNode.id, field: 'returns', value: 'string' });
+  const afterReturns = readFileSync(specFile, 'utf8');
+  check('a return type can be changed', typed.status === 200 && typed.body.ok === true, typed.body.error);
+  check('the arrow line changed, nothing else', diffLines(beforeReturns, afterReturns).length === 1);
+  const badReturn = await post2('/api/edit', { nodeId: opNode.id, field: 'returns', value: 'Map{' });
+  check('a malformed return type is refused', badReturn.status === 400);
+  await post2('/api/edit', { nodeId: opNode.id, field: 'returns', value: (opNode.details?.returns ?? 'string') });
+  check('the module is back to its baseline', readFileSync(specFile, 'utf8') === baseline);
+
+  // ---- a whole new service
+  const created = await post2('/api/add-service', { name: 'StudioProbe' });
+  const withService = readFileSync(specFile, 'utf8');
+  check('a new service is accepted', created.status === 200 && created.body.ok === true, created.body.error);
+  check('the service block is in the file', withService.includes('service StudioProbe : http {'));
+  check('it compiles with a ping operation', withService.includes('public op ping() -> string {'));
+  check('the duplicate is refused', (await post2('/api/add-service', { name: 'StudioProbe' })).status === 400);
 } catch (error) {
   check('harness', false, error.message);
 } finally {

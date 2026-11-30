@@ -11,7 +11,8 @@ const state = {
   view: { x: 0, y: 0, k: 1 },
   selected: null,
   query: '',
-  showTypes: false,
+  refs: false,
+  env: 'all',
   svg: null,
   nodeEls: new Map(),
   drag: null,
@@ -25,8 +26,10 @@ async function init() {
   let data;
   try {
     // ?env=prod makes a link shareable; the value is validated by the server.
-    const wanted = new URLSearchParams(location.search).get('env') ?? '';
-    data = await loadGraph(wanted);
+    const search = new URLSearchParams(location.search);
+    state.refs = search.get('refs') === 'all';
+    const wanted = search.get('env') ?? '';
+    data = await loadGraph(wanted, state.refs);
   } catch (error) {
     banner('Cannot load /graph.json — start the viewer with "arcod-graph <spec> --serve". (' + error.message + ')');
     return;
@@ -42,8 +45,11 @@ async function init() {
   if (node && state.nodeEls.has(node)) select(node);
 }
 
-async function loadGraph(env) {
-  const url = env && env !== 'all' ? '/graph.json?env=' + encodeURIComponent(env) : '/graph.json';
+async function loadGraph(env, refs = state.refs) {
+  const params = new URLSearchParams();
+  if (env && env !== 'all') params.set('env', env);
+  if (refs) params.set('refs', 'all');
+  const url = '/graph.json' + (params.toString() ? '?' + params.toString() : '');
   const res = await fetch(url, { cache: 'no-store' });
   if (!res.ok) {
     let detail = 'HTTP ' + res.status;
@@ -82,13 +88,34 @@ function fillEnvironments(data) {
 
 function applyPayload(data) {
   state.data = data;
+  state.env = data.env ?? 'all';
+  state.refs = data.refs === true;
+  const refsButton = $('#refs');
+  refsButton.classList.toggle('on', state.refs);
+  refsButton.title = state.refs
+    ? 'hide the reference layer: capabilities, providers, types'
+    : 'draw capabilities, providers and types (r)';
   $('#module').textContent = data.module.name + (data.module.version ? ' ' + data.module.version : '');
   const where = shortPath(data.spec) + (data.module.meta && data.module.meta.owner ? ' · ' + data.module.meta.owner : '');
   $('#spec').textContent = where;
+  // Count what is actually on the canvas, not what the module holds: with the
+  // reference layer off, "66 nodes" over 43 boxes is a lie the eye notices.
+  const drawnNodes = data.layout.nodes.length;
+  const drawnEdges = countEdges(data);
+  const hidden = data.nodes.length - drawnNodes;
   $('#counts').innerHTML =
-    '<span><b>' + data.nodes.length + '</b> nodes</span>' +
-    '<span><b>' + data.edges.length + '</b> edges</span>' +
-    '<span><b>' + data.groups.length + '</b> groups</span>';
+    '<span><b>' +
+    drawnNodes +
+    '</b>' +
+    (hidden > 0 ? '/' + data.nodes.length : '') +
+    ' nodes</span>' +
+    '<span><b>' +
+    drawnEdges +
+    '</b>' +
+    (hidden > 0 ? ' edges' : ' edges') +
+    '</span>' +
+    '<span><b>' + data.groups.length + '</b> groups</span>' +
+    (hidden > 0 ? '<span class="muted">refs hidden — press r</span>' : '');
 
   state.graph = {
     module: data.module,
@@ -99,8 +126,6 @@ function applyPayload(data) {
   };
   state.layout = mergeLayout(data);
 
-  $('#stage').classList.toggle('hide-types', !state.showTypes);
-  $('#types').classList.toggle('on', state.showTypes);
   legend();
   paint();
 
@@ -118,6 +143,11 @@ function applyPayload(data) {
   } else if ($('#banner')) {
     $('#banner').classList.remove('show');
   }
+}
+
+function countEdges(data) {
+  const drawn = new Set(data.layout.nodes.map((n) => n.id));
+  return data.edges.filter((e) => drawn.has(e.from) && drawn.has(e.to)).length;
 }
 
 function mergeLayout(data) {
@@ -268,8 +298,8 @@ function wire() {
       state.selected = null;
       applyPayload(data);
       fit();
-      const query = value === 'all' ? '' : '?env=' + encodeURIComponent(value);
-      history.replaceState(null, '', location.pathname + query + location.hash);
+      state.env = value;
+      syncQuery();
     } catch (error) {
       banner('Cannot load env "' + value + '": ' + error.message);
     } finally {
@@ -277,14 +307,30 @@ function wire() {
     }
   });
 
+  $('#new-service').addEventListener('click', () => newServicePanel());
   $('#fit').addEventListener('click', fit);
   $('#zoom-in').addEventListener('click', () => zoomAt(window.innerWidth / 2, window.innerHeight / 2, 1.25));
   $('#zoom-out').addEventListener('click', () => zoomAt(window.innerWidth / 2, window.innerHeight / 2, 0.8));
-  $('#types').addEventListener('click', () => {
-    state.showTypes = !state.showTypes;
-    stage.classList.toggle('hide-types', !state.showTypes);
-    $('#types').classList.toggle('on', state.showTypes);
-  });
+  // The reference layer is a rebuild, like env: capabilities and types take
+  // columns of their own, so hiding them has to move the lanes, not punch holes.
+  $('#refs').addEventListener('click', () => toggleRefs());
+
+  async function toggleRefs() {
+    const next = !state.refs;
+    const button = $('#refs');
+    button.disabled = true;
+    try {
+      const data = await loadGraph(state.env, next);
+      state.refs = next;
+      applyPayload(data);
+      fit();
+      syncQuery();
+    } catch (error) {
+      banner('Cannot switch the reference layer: ' + error.message);
+    } finally {
+      button.disabled = false;
+    }
+  }
 
   const q = $('#q');
   q.addEventListener('input', () => {
@@ -302,6 +348,7 @@ function wire() {
   window.addEventListener('keydown', (event) => {
     if (event.target.tagName === 'INPUT') return;
     if (event.key === 'f') fit();
+    if (event.key === 'r') toggleRefs();
     if (event.key === '/') { event.preventDefault(); $('#q').focus(); }
     if (event.key === 'Escape') clearSelection();
   });
@@ -310,6 +357,14 @@ function wire() {
     const node = new URLSearchParams(location.hash.slice(1)).get('n');
     if (node) select(node, { scroll: false });
   });
+}
+
+function syncQuery() {
+  const params = new URLSearchParams();
+  if (state.env && state.env !== 'all') params.set('env', state.env);
+  if (state.refs) params.set('refs', 'all');
+  const query = params.toString() ? '?' + params.toString() : '';
+  history.replaceState(null, '', location.pathname + query + location.hash);
 }
 
 function matchIds() {
@@ -439,7 +494,7 @@ function renderAside(node) {
   const rows = [];
   if (details.public !== undefined) rows.push(['visibility', details.public ? 'public' : 'internal']);
   if (details.auth) rows.push(['auth', 'required']);
-  if (details.returns) rows.push(['returns', details.returns]);
+  if (details.returns && !editableNode) rows.push(['returns', details.returns]);
   if (details.call) rows.push(['calls', details.call]);
   if (details.needs && details.needs.length) rows.push(['needs', details.needs.join(', ')]);
   if (details.onFail) rows.push(['on fail', details.onFail]);
@@ -478,14 +533,16 @@ function renderAside(node) {
   // Everything else stays read-only on purpose: a half-editable inspector that
   // silently drops a clause would be worse than a viewer.
   if (editableNode) {
-    const fields = ['route', 'errors', 'effects'].filter((field) =>
+    const fields = ['route', 'returns', 'errors', 'effects'].filter((field) =>
       field === 'route'
         ? Boolean(details.route)
-        : Array.isArray(details[field]) && details[field].length > 0,
+        : field === 'returns'
+          ? Boolean(details.returns)
+          : Array.isArray(details[field]) && details[field].length > 0,
     );
-    if (fields.length > 0) {
-      aside.appendChild(section('edit · checked by arcod', fields.map((field) => editRow(node, field))));
-    }
+    const editables = [renameRow(node, details)];
+    for (const field of fields) editables.push(editRow(node, field));
+    aside.appendChild(section('edit · checked by arcod', editables));
   }
 
   if (node.kind === 'service') aside.appendChild(addOperationSection(node));
@@ -521,7 +578,10 @@ function renderAside(node) {
 
 function editRow(node, field) {
   const details = node.details || {};
-  const original = field === 'route' ? String(details.route ?? '') : (details[field] ?? []).join(', ');
+  const original =
+    field === 'route' || field === 'returns'
+      ? String(details[field] ?? '')
+      : (details[field] ?? []).join(', ');
 
   const wrap = document.createElement('div');
   wrap.className = 'edit-wrap';
@@ -626,6 +686,204 @@ function editRow(node, field) {
 
 // Adding a node is the same transaction as editing one: the server inserts a
 // block inside the service's contract and keeps it only if arcod check agrees.
+
+// Renaming touches the declaration and every reference to it, so it is its own
+// endpoint — but the same transaction: splice, check, revert on refusal.
+function renameRow(node, details) {
+  const detailsOf = details || {};
+  const wrap = document.createElement('div');
+  wrap.className = 'edit-wrap';
+  wrap.dataset.field = 'name';
+
+  const row = document.createElement('div');
+  row.className = 'row edit';
+  const key = document.createElement('span');
+  key.className = 'k';
+  key.textContent = 'name';
+  const value = document.createElement('span');
+  value.className = 'v';
+  const input = document.createElement('input');
+  input.value = node.label;
+  input.spellcheck = false;
+  input.setAttribute('aria-label', 'operation name');
+  const save = document.createElement('button');
+  save.className = 'save';
+  save.type = 'button';
+  save.textContent = 'rename';
+  save.disabled = true;
+  value.appendChild(input);
+  value.appendChild(save);
+  row.appendChild(key);
+  row.appendChild(value);
+  wrap.appendChild(row);
+
+  const note = document.createElement('div');
+  note.className = 'note';
+  wrap.appendChild(note);
+  void detailsOf;
+
+  input.addEventListener('input', () => {
+    save.disabled = input.value.trim() === node.label || input.value.trim() === '';
+  });
+  input.addEventListener('keydown', (event) => {
+    if (event.key === 'Enter' && !save.disabled) {
+      event.preventDefault();
+      commit();
+    } else if (event.key === 'Escape') {
+      input.value = node.label;
+      save.disabled = true;
+    }
+  });
+  save.addEventListener('click', commit);
+
+  async function commit() {
+    if (save.disabled) return;
+    save.disabled = true;
+    input.disabled = true;
+    note.textContent = 'arcod check…';
+    note.className = 'note pending';
+    try {
+      const res = await fetch('/api/rename', {
+        method: 'POST',
+        headers: { 'content-type': 'application/json' },
+        body: JSON.stringify({ nodeId: node.id, name: input.value.trim(), env: state.data.env }),
+      });
+      const body = await res.json();
+      if (!body.ok) {
+        input.disabled = false;
+        save.disabled = false;
+        note.textContent = body.error || 'rename rejected';
+        note.className = 'note bad';
+        return;
+      }
+      applyPayload(body.payload);
+      const next = body.renamed ? body.renamed.to : node.id;
+      if (state.nodeEls.has(next)) select(next, { scroll: false });
+      const fresh = document.querySelector('.edit-wrap[data-field="name"] .note');
+      if (fresh) {
+        fresh.textContent = 'renamed · references updated · check clean';
+        fresh.className = 'note good';
+      }
+    } catch (error) {
+      input.disabled = false;
+      save.disabled = false;
+      note.textContent = 'cannot reach the server: ' + error.message;
+      note.className = 'note bad';
+    }
+  }
+
+  return wrap;
+}
+
+// A whole new service is the one edit that is not a splice: the block has no
+// neighbour to copy from, so it is written in a fixed shape and then judged by
+// the same gate as everything else.
+function newServicePanel() {
+  state.selected = null;
+  const aside = $('#aside');
+  aside.innerHTML = '';
+
+  const kind = document.createElement('div');
+  kind.className = 'kind';
+  kind.textContent = 'new service';
+  aside.appendChild(kind);
+
+  const title = document.createElement('h2');
+  title.textContent = 'Add a service';
+  aside.appendChild(title);
+
+  const hint = document.createElement('div');
+  hint.className = 'where';
+  hint.textContent = 'appended after the last service, with one ping operation so it compiles.';
+  aside.appendChild(hint);
+
+  const wrap = document.createElement('div');
+  wrap.className = 'add-form';
+  const inputs = new Map();
+  for (const field of [
+    { key: 'name', value: '', placeholder: 'Billing' },
+    { key: 'route', value: '', placeholder: 'POST /v1/billing' },
+  ]) {
+    const row = document.createElement('div');
+    row.className = 'row edit';
+    const key = document.createElement('span');
+    key.className = 'k';
+    key.textContent = field.key;
+    const value = document.createElement('span');
+    value.className = 'v';
+    const input = document.createElement('input');
+    input.value = field.value;
+    input.placeholder = field.placeholder;
+    input.spellcheck = false;
+    input.setAttribute('aria-label', 'new service ' + field.key);
+    inputs.set(field.key, input);
+    value.appendChild(input);
+    row.appendChild(key);
+    row.appendChild(value);
+    wrap.appendChild(row);
+  }
+
+  const actions = document.createElement('div');
+  actions.className = 'add-actions';
+  const button = document.createElement('button');
+  button.className = 'save';
+  button.type = 'button';
+  button.textContent = 'create service';
+  const note = document.createElement('span');
+  note.className = 'note';
+  actions.appendChild(button);
+  actions.appendChild(note);
+  wrap.appendChild(actions);
+  aside.appendChild(wrap);
+
+  inputs.get('name').addEventListener('input', (event) => {
+    const route = inputs.get('route');
+    if (!route.dataset.touched) {
+      route.value = event.target.value.trim() ? 'POST /v1/' + event.target.value.trim().toLowerCase() : '';
+    }
+  });
+  inputs.get('route').addEventListener('input', (event) => {
+    event.target.dataset.touched = '1';
+  });
+
+  button.addEventListener('click', async () => {
+    const name = inputs.get('name').value.trim();
+    if (!name) {
+      note.textContent = 'name is required';
+      note.className = 'note bad';
+      return;
+    }
+    button.disabled = true;
+    note.textContent = 'arcod check…';
+    note.className = 'note pending';
+    try {
+      const res = await fetch('/api/add-service', {
+        method: 'POST',
+        headers: { 'content-type': 'application/json' },
+        body: JSON.stringify({
+          name,
+          route: inputs.get('route').value.trim(),
+          env: state.data.env,
+        }),
+      });
+      const body = await res.json();
+      if (!body.ok) {
+        note.textContent = body.error || 'rejected';
+        note.className = 'note bad';
+        button.disabled = false;
+        return;
+      }
+      applyPayload(body.payload);
+      if (body.added && state.nodeEls.has(body.added)) select(body.added, { scroll: true });
+      else clearSelection();
+    } catch (error) {
+      note.textContent = 'cannot reach the server: ' + error.message;
+      note.className = 'note bad';
+      button.disabled = false;
+    }
+  });
+}
+
 function addOperationSection(node) {
   const box = document.createElement('section');
   const heading = document.createElement('h3');

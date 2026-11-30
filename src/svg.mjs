@@ -42,6 +42,11 @@ const KIND_LABEL = {
   type: 'type',
 };
 
+// Edges that carry flow and edges that carry references are two different
+// questions. Flow answers "who runs when"; references answer "what touches
+// what". Drawing both at the same weight is what turns a module into spaghetti.
+export const REF_EDGES = new Set(['uses', 'bind', 'effect', 'type']);
+
 export function colorFor(node) {
   return KIND_COLOR[node.kind] ?? '#8b93a7';
 }
@@ -87,13 +92,16 @@ export function renderSvg(graph, layout, options = {}) {
   parts.push('</g>');
 
   parts.push('<g class="edges">');
+  const refs = options.refs === true;
   for (const edge of layout.edges) {
+    if (!refs && REF_EDGES.has(edge.kind)) continue;
     const path = edgePath(edge, layout);
     if (!path) continue;
     const color = edgeColor(edge.kind);
+    const flow = !REF_EDGES.has(edge.kind);
     const dash = edge.kind === 'compensate' ? ' stroke-dasharray="6 4"' : edge.kind === 'effect' ? ' stroke-dasharray="2 4"' : edge.kind === 'type' ? ' stroke-dasharray="1 5"' : '';
     parts.push(
-      `<g class="edge kind-${edge.kind}"><path d="${path}" fill="none" stroke="${color}" stroke-width="${edge.kind === 'type' ? 1 : 1.5}" stroke-opacity="0.75"${dash} marker-end="url(#arrow-${EDGE_COLOR[edge.kind] ? edge.kind : 'uses'})"><title>${esc(edge.kind + (edge.label ? ' · ' + edge.label : ''))}</title></path>${edgeLabel(edge, layout, color)}</g>`,
+      `<g class="edge kind-${edge.kind}${flow ? ' flow' : ' ref'}"><path d="${path}" fill="none" stroke="${color}" stroke-width="${flow ? 1.6 : 1}" stroke-opacity="${flow ? 0.85 : 0.45}"${dash} marker-end="url(#arrow-${EDGE_COLOR[edge.kind] ? edge.kind : 'uses'})"><title>${esc(edge.kind + (edge.label ? ' · ' + edge.label : ''))}</title></path>${edgeLabel(edge, layout, color)}</g>`,
     );
   }
   parts.push('</g>');

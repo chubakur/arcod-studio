@@ -1,6 +1,16 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { applyEdit, clauseRange, spliceModule, fieldValue, addOperation, deleteOperation, validateOperation } from '../src/edit.mjs';
+import {
+  applyEdit,
+  clauseRange,
+  spliceModule,
+  fieldValue,
+  addOperation,
+  addService,
+  deleteOperation,
+  renameOperation,
+  validateOperation,
+} from '../src/edit.mjs';
 
 const OP = [
   '    public op create(body: Body) -> MessageId {',
@@ -148,4 +158,114 @@ test('a duplicate operation name is refused', () => {
     () => addOperation(source, service, { name: 'ping', route: 'GET /x' }),
     /already has an operation named ping/,
   );
+});
+
+// ------------------------------------------------------------------ returns
+test('returns is spliced after the arrow, not reprinted', () => {
+  const result = applyEdit(OP, 'returns', 'Envelope');
+  assert.equal(result.before, 'MessageId');
+  assert.equal(result.after, 'Envelope');
+  assert.ok(result.text.includes('public op create(body: Body) -> Envelope {'));
+  assert.ok(result.text.includes('route: "POST /api/messages"'));
+});
+
+test('a record return type is replaced whole, body untouched', () => {
+  const op = [
+    '    public op list() -> { items: list<Task>, next: string? } {',
+    '      route: "GET /x"',
+    '    }',
+  ].join('\n');
+  const result = applyEdit(op, 'returns', 'list<Task>');
+  assert.equal(result.before, '{ items: list<Task>, next: string? }');
+  assert.ok(result.text.includes('public op list() -> list<Task> {'));
+  assert.ok(result.text.includes('route: "GET /x"'));
+});
+
+test('an optional return type keeps its marker editable', () => {
+  const result = applyEdit(OP, 'returns', 'MessageId?');
+  assert.ok(result.text.includes('-> MessageId? {'));
+});
+
+test('a malformed return type is refused before the file is touched', () => {
+  assert.throws(() => applyEdit(OP, 'returns', 'Map{'), /returns must be a type/);
+  assert.throws(() => applyEdit(OP, 'returns', 'a\nb'), /returns must be a type/);
+});
+
+// ------------------------------------------------------------------- rename
+const SERVICE = {
+  name: 'Board',
+  contract: [
+    { name: 'create', loc: { offset: 100, end: 260 } },
+    { name: 'list', loc: { offset: 300, end: 400 } },
+  ],
+  loc: { offset: 80, end: 900 },
+};
+
+function renameFixture() {
+  const head = 'service Board : http {\n  contract {\n';
+  const op = '    public op create() -> string {\n      route: "POST /v1/b"\n    }\n';
+  const rest = [
+    '  }',
+    '  saga flow {',
+    '    step one { call: create }',
+    '    step two { call: Board.list compensate: create }',
+    '  }',
+    '  examples {',
+    '    example makes {',
+    '      when {',
+    '        let id = create()',
+    '      }',
+    '    }',
+    '  }',
+    '}',
+  ].join('\n');
+  const text = head + op + rest;
+  const offset = head.length;
+  return {
+    text,
+    service: {
+      name: 'Board',
+      contract: [
+        { name: 'create', loc: { offset, end: offset + op.length } },
+        { name: 'list', loc: { offset, end: offset + op.length } },
+      ],
+      loc: { offset: 0, end: text.length },
+    },
+  };
+}
+
+test('renaming rewrites the declaration and every reference', () => {
+  const { text, service } = renameFixture();
+  const result = renameOperation(text, service, service.contract[0], 'createNew');
+  assert.ok(result.text.includes('public op createNew() -> string {'));
+  assert.ok(result.text.includes('step one { call: createNew }'));
+  assert.ok(result.text.includes('compensate: createNew'));
+  assert.ok(result.text.includes('call: Board.list'));
+  assert.ok(result.text.includes('let id = createNew()'));
+  assert.ok(!/\bcreate\b(?!New)/.test(result.text.replace(/createNew/g, 'X')));
+});
+
+test('a rename onto a taken name is refused', () => {
+  const { text, service } = renameFixture();
+  assert.throws(() => renameOperation(text, service, service.contract[0], 'list'), /already has an operation named list/);
+  assert.throws(() => renameOperation(text, service, service.contract[0], '1bad'), /identifier/);
+});
+
+// -------------------------------------------------------------- new service
+test('a new service lands after the last one, not after the environments', () => {
+  const source = 'service A : http {\n  contract {\n  }\n}\n\nenvironment dev {\n}\n';
+  const ast = { services: [{ name: 'A', loc: { offset: 0, end: source.indexOf('}\n') + 1 } }] };
+  const result = addService(source, ast, { name: 'Billing' });
+  assert.ok(result.text.includes('service Billing : http {'));
+  assert.ok(result.text.includes('public op ping() -> string {'));
+  assert.ok(result.text.indexOf('service Billing') < result.text.indexOf('environment dev'));
+  assert.equal(result.added, 'svc:Billing');
+});
+
+test('a new service is refused when the name is taken or malformed', () => {
+  const source = 'service A : http {\n}\n';
+  const ast = { services: [{ name: 'A', loc: { offset: 0, end: 18 } }] };
+  assert.throws(() => addService(source, ast, { name: 'A' }), /already has a service named A/);
+  assert.throws(() => addService(source, ast, { name: 'billing' }), /upper-case/);
+  assert.throws(() => addService(source, ast, { name: 'B', route: 'x' }), /route must look like/);
 });

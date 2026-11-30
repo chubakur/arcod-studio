@@ -7,7 +7,46 @@ const NAME_LIST = /^[A-Za-z_][A-Za-z0-9_]*(\s*,\s*[A-Za-z_][A-Za-z0-9_]*)*$/;
 const EFFECT_LIST = /^[A-Za-z_][A-Za-z0-9_]*(\.[A-Za-z_][A-Za-z0-9_]*)*(\s*,\s*[A-Za-z_][A-Za-z0-9_]*(\.[A-Za-z_][A-Za-z0-9_]*)*)*$/;
 const ROUTE = /^[A-Z][A-Z]*\s+\/\S*$/;
 
-export const EDITABLE = ['route', 'errors', 'effects'];
+export const EDITABLE = ['route', 'errors', 'effects', 'returns'];
+
+// A type is not a clause line: it lives after `->` in the operation header, so
+// it gets its own range finder. Permissive on purpose — `arcod check` is the
+// judge of whether the type exists; this only keeps the file from being mangled.
+function looksLikeType(value) {
+  const text = String(value ?? '').trim();
+  if (!text || text.length > 200 || /[;\n]/.test(text)) return false;
+  if (!/^[A-Za-z_{]/.test(text)) return false;
+  let depth = 0;
+  for (const char of text) {
+    if (char === '{' || char === '<' || char === '(') depth += 1;
+    else if (char === '}' || char === '>' || char === ')') depth -= 1;
+    if (depth < 0) return false;
+  }
+  return depth === 0;
+}
+
+export function returnsRange(opText) {
+  const arrow = opText.indexOf('->');
+  if (arrow === -1) return null;
+  let i = arrow + 2;
+  while (i < opText.length && (opText[i] === ' ' || opText[i] === '\t')) i += 1;
+  const start = i;
+  if (opText[i] === '{') {
+    let depth = 0;
+    for (; i < opText.length; i += 1) {
+      if (opText[i] === '{') depth += 1;
+      else if (opText[i] === '}') {
+        depth -= 1;
+        if (depth === 0) { i += 1; break; }
+      }
+    }
+  } else {
+    while (i < opText.length && /[A-Za-z0-9_<>,.| ?\t]/.test(opText[i])) i += 1;
+  }
+  let end = i;
+  while (end > start && (opText[end - 1] === ' ' || opText[end - 1] === '\t')) end -= 1;
+  return { start, end };
+}
 
 const FIELD = {
   route: {
@@ -34,6 +73,16 @@ const FIELD = {
     label: 'effects',
     validate(value) {
       if (!EFFECT_LIST.test(value)) throw new Error('effects are alias.name, comma-separated: store.insert, uuid.new');
+      return value;
+    },
+    format(value) {
+      return value;
+    },
+  },
+  returns: {
+    label: 'returns',
+    validate(value) {
+      if (!looksLikeType(value)) throw new Error('returns must be a type: Task, Task?, list<Task>, { id: uuid }');
       return value;
     },
     format(value) {
@@ -78,8 +127,14 @@ export function applyEdit(opText, field, value) {
   if (!spec) throw new Error('field "' + field + '" is not editable');
   const trimmed = String(value ?? '').trim();
   spec.validate(trimmed);
-  const range = clauseRange(opText, field);
-  if (!range) throw new Error('this node has no "' + field + '" clause to edit');
+  const range = field === 'returns' ? returnsRange(opText) : clauseRange(opText, field);
+  if (!range) {
+    throw new Error(
+      field === 'returns'
+        ? 'this operation has no return type to edit'
+        : 'this node has no "' + field + '" clause to edit',
+    );
+  }
   const before = opText.slice(range.start, range.end);
   const after = spec.format(trimmed);
   if (before === after) return { text: opText, changed: false, before, after };
@@ -222,4 +277,96 @@ export function deleteOperation(source, member) {
 
   if (start < 0 || end <= start) throw new Error('cannot locate the operation text');
   return { text: source.slice(0, start) + source.slice(end), removed: source.slice(start, end) };
+}
+
+// --------------------------------------------------------------- naming + new
+
+// References to an operation live in three places: the declaration, saga or
+// workflow steps that call it by name, and examples that call it as a function.
+// All three are rewritten as ranges on the original text and applied from the
+// end backwards, so a longer or shorter name cannot shift an offset under us.
+export function renameOperation(source, service, member, newName) {
+  const oldName = member.name;
+  const name = String(newName ?? '').trim();
+  if (!IDENT.test(name)) throw new Error('operation name must be an identifier: create, placeOrder');
+  if (name === oldName) return { text: source, changed: false, from: oldName, to: oldName };
+  if ((service.contract ?? []).some((m) => m.name === name)) {
+    throw new Error('the service already has an operation named ' + name);
+  }
+
+  const head = source.slice(member.loc.offset, Math.min(member.loc.end, member.loc.offset + 400));
+  const match = /^\s*(?:public\s+)?(?:op|job)\s+([A-Za-z_][A-Za-z0-9_]*)/.exec(head);
+  if (!match) throw new Error('cannot find the declaration of ' + oldName);
+  const nameAt = member.loc.offset + match.index + match[0].length - match[1].length;
+  const edits = [{ start: nameAt, end: nameAt + oldName.length, text: name }];
+
+  const quoted = oldName.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+  const refRe = new RegExp('(\\b(?:call|compensate):[ \\t]*)([A-Za-z_][A-Za-z0-9_]*\\.)?' + quoted + '\\b', 'g');
+  for (const found of source.matchAll(refRe)) {
+    const qualifier = found[2] ? found[2].slice(0, -1) : null;
+    if (qualifier && qualifier !== service.name) continue;
+    const start = found.index + found[1].length;
+    const end = found.index + found[0].length;
+    edits.push({ start, end, text: (qualifier ? service.name + '.' : '') + name });
+  }
+
+  // Examples call the operation, and the service's own examples block is the
+  // scope: a same-named operation in another service is out of reach here.
+  const examples = findBlock(source, service, 'examples');
+  if (examples) {
+    const body = source.slice(examples.open, examples.close);
+    const callRe = new RegExp('\\b' + quoted + '\\b(?=\\s*\\()', 'g');
+    for (const found of body.matchAll(callRe)) {
+      const start = examples.open + found.index;
+      edits.push({ start, end: start + oldName.length, text: name });
+    }
+  }
+
+  edits.sort((a, b) => b.start - a.start);
+  let text = source;
+  for (const edit of edits) text = text.slice(0, edit.start) + edit.text + text.slice(edit.end);
+  return { text, changed: true, from: oldName, to: name };
+}
+
+export function validateService(input) {
+  const name = String(input.name ?? '').trim();
+  const route = String(input.route ?? '').trim() || 'POST /v1/' + name.toLowerCase();
+  if (!IDENT.test(name)) throw new Error('service name must be an identifier: Billing');
+  if (!/^[A-Z][A-Za-z0-9_]*$/.test(name)) throw new Error('a service name starts with an upper-case letter: Billing');
+  if (!SERVICE_ROUTE.test(route)) throw new Error('route must look like "POST /v1/orders"');
+  return { name, route };
+}
+
+export function addService(source, ast, input) {
+  const service = validateService(input);
+  if ((ast.services ?? []).some((s) => s.name === service.name)) {
+    throw new Error('the module already has a service named ' + service.name);
+  }
+  const route = JSON.stringify(service.route);
+  const block = [
+    'service ' + service.name + ' : http {',
+    '  contract {',
+    '    public op ping() -> string {',
+    '      route: ' + route,
+    '    }',
+    '  }',
+    '}',
+  ].join('\n');
+
+  // A new service goes after the last one, not at the end of the file:
+  // environments and deploys follow the services and must stay below them.
+  const services = (ast.services ?? []).filter((s) => s.loc && s.loc.end != null);
+  const last = services[services.length - 1];
+  if (last) {
+    const after = last.loc.end;
+    const trimmed = source.slice(after).replace(/^\n+/, '');
+    const tail = trimmed.length > 0 ? '\n\n' + trimmed : '\n';
+    return {
+      text: source.slice(0, after) + '\n\n' + block + tail,
+      added: 'svc:' + service.name,
+      service,
+    };
+  }
+  const base = source.endsWith('\n') ? source : source + '\n';
+  return { text: base + '\n' + block + '\n', added: 'svc:' + service.name, service };
 }

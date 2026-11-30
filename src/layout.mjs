@@ -33,10 +33,18 @@ const COLUMN = {
 
 const RAIL_FROM = 5;
 const LANE_COLUMNS = 5;
+// Capabilities, providers and types are references, not flow. Three quarters of
+// the edges in a real module are one of these — 83 of 95 in the trip sample —
+// and drawing them all the time is what makes the picture unreadable. They are
+// their own layer: off by default, one click away.
+const RAILED = new Set(['capability', 'provider', 'type']);
 const RAIL_TITLE = { 5: 'capabilities', 6: 'infrastructure', 7: 'types' };
 
-export function layoutGraph(graph) {
-  const nodes = graph.nodes.map((node) => ({ ...node, column: COLUMN[node.kind] ?? 6 }));
+export function layoutGraph(graph, opts = {}) {
+  const refs = opts.refs === true;
+  const nodes = graph.nodes
+    .filter((node) => refs || !RAILED.has(node.kind))
+    .map((node) => ({ ...node, column: COLUMN[node.kind] ?? 6 }));
   const lanes = [];
   const laneIndex = new Map();
 
@@ -53,7 +61,7 @@ export function layoutGraph(graph) {
 
   const railed = [];
   for (const node of nodes) {
-    if (node.column >= RAIL_FROM) {
+    if (RAILED.has(node.kind)) {
       railed.push(node);
       continue;
     }

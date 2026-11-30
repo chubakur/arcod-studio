@@ -25,13 +25,34 @@ node bin/arcod-graph.mjs ../arcod/examples/nightly --out graph.json    # data fo
 node bin/arcod-graph.mjs ../arcod/examples/nightly --env prod          # one environment only
 ```
 
-In the viewer: drag to pan, wheel to zoom, `f` to fit, `/` to filter, `Esc` to
-clear. Selecting a node shows its clauses, its edges and the `.arc` fragment it
-came from. `Types` toggles the type rail.
+In the viewer: drag to pan, wheel to zoom, `f` to fit, `/` to filter, `r` for
+the reference layer, `Esc` to clear. Selecting a node shows its clauses, its
+edges and the `.arc` fragment it came from.
+
+## Two layers: flow and references
+
+A real module is mostly references. In `060-trip-orchestrator` the graph has 95
+edges and 83 of them are `uses`, `effect`, `bind` or `type` — who reaches a
+capability, which provider serves it, which type an operation returns. Drawn at
+the same weight as `calls` and `seq`, they turn the picture into spaghetti.
+
+So they are two layers:
+
+- **flow** (default): services, operations, jobs, sagas, steps and the edges that
+  mean "who runs when" — `calls`, `seq`, `needs`, `runs`, `compensate`,
+  `ui-uses`. 43 nodes and 12 edges for that module.
+- **references** (`Refs` button, `r`, or `?refs=all`): adds capabilities,
+  providers, types and their edges in their own columns. 66 nodes and 95 edges.
+
+It is a rebuild, like the env selector, not a client-side hide: the rail columns
+are part of the layout, so hiding them narrows the picture instead of leaving a
+gap where a provider used to be. The header says what is hidden —
+`43/66 nodes · 12 edges · refs hidden`.
 
 ## Editing
 
-An operation's `route`, `errors` and `effects` are editable in the inspector.
+An operation's `name`, `route`, `returns`, `errors` and `effects` are editable
+in the inspector.
 Saving is a transaction, not a rewrite:
 
 1. the edit replaces **one clause range** in the file — located by the `Loc` the
@@ -57,9 +78,19 @@ old bytes are back, and the diagnostic is shown in the row that caused it.
 Try `arcod check` on a deleted-but-referenced operation: `A081: example
 create_then_move: create is not an operation of TaskBoard`, file untouched.
 
-Not editable yet, on purpose: types, invariants, `pre`/`post` clauses, and
-renaming a node. A half-editable inspector that quietly drops a clause is worse
-than a viewer.
+Renaming an operation rewrites the declaration **and every reference to it** in
+one transaction: saga and workflow steps (`call: mark`, `compensate: mark`) and
+the service's own examples (`let m = mark(...)`). References are collected as
+ranges on the original text and applied from the end backwards, so a longer or
+shorter name cannot shift an offset under the next edit. A rename onto a taken
+name is refused before the file is touched.
+
+`+ service` in the header appends a whole service — with one `ping` operation so
+it compiles — after the last service, not at the end of the file: environments
+belong below the services.
+
+Not editable yet, on purpose: types, invariants, and `pre`/`post` clauses. A
+half-editable inspector that quietly drops a clause is worse than a viewer.
 
 ## What is on the canvas
 
@@ -76,7 +107,8 @@ than a viewer.
 | type           | declared types referenced by op params/results  |
 
 Edges are `uses`, `bind`, `effect`, `runs`, `seq`, `calls`, `compensate`,
-`needs`, `ui-uses` and `type` (dotted). Back edges — a compensation, a step
+`needs`, `ui-uses` and `type`. Flow edges are drawn solid and stronger, reference
+edges thin and dotted, and the `Refs` layer decides which of the two you see. Back edges — a compensation, a step
 calling an earlier op — are routed under the boxes on purpose: in arcod an edge
 is a dependency, not a data flow, so a backwards arrow must look backwards.
 
@@ -118,14 +150,15 @@ fails `arcod check`.
 ## Checks
 
 ```bash
-node --test test/*.test.mjs      # projection, diagnostics, layout
+node --test test/*.test.mjs      # projection, diagnostics, layout, splices
+node scripts/verify-edit.mjs     # the whole edit loop against a real example
 node scripts/verify-samples.mjs  # every arcod demo + every arcod-samples spec
 ```
 
 ## Next
 
-- Edit nodes on the canvas and write the change back through `fmt` into the
-  `Loc`-anchored AST, with `arcod check` diagnostics on the node that caused them.
-- An inspector for types/rules that round-trips too.
+- Types and `rules` in the inspector: the last parts that are still read-only.
+- `pre`/`post` clauses, once an expression can be spliced as confidently as a
+  name list.
 - Watch mode: rerun on file change over the same server.
 - A sample picker: one server, a drop-down over `arcod-samples`.
