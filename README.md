@@ -72,7 +72,8 @@ node bin/arcod-graph.mjs ../arcod/examples/nightly --env prod          # one env
 ```
 
 In the viewer: drag to pan, wheel to zoom, `f` to fit, `/` to filter, `r` for
-the reference layer, `Esc` to clear. Selecting a node shows its clauses, its
+the reference layer, hover to focus a node's own wires, click the legend to hide
+a kind, `Esc` to clear. Selecting a node shows its clauses, its
 edges and the `.arc` fragment it came from.
 
 ## Two layers: flow and references
@@ -98,6 +99,33 @@ gap where a provider used to be. The header says what is hidden —
 If a module has **no** flow edges at all — `examples/tasks` is services and
 operations, nothing calls anything — the layer turns itself on. An honest empty
 canvas is still an empty canvas.
+
+## Density: fewer things, or the same things legible
+
+The reference layer is not the whole problem. `014-video-platform` has 50 edges
+and none of them is flow: 21 `effect`, 17 `type`, 8 `bind`, 4 `uses`. It is all
+correct, and drawn at full weight it is unreadable. Five things keep it legible:
+
+- **Ink by class.** Flow edges are 1.6 px at 0.85 opacity; a `uses`/`bind` wire
+  is 1 px at ~0.45; `effect` 0.9 px at 0.32; a `type` reference 0.8 px at 0.2 and
+  no arrowhead at all — a 3 px marker on a dotted line is a smudge, not a
+  direction. The story is what is dark.
+- **Hover is focus.** Pointing at a node keeps that node, its neighbours and its
+  wires at full weight and drops everything else to a wash (`.muted`); the
+  selection holds that focus when the pointer leaves, so you can walk to the
+  inspector without losing the thread. Pointing at a wire lights just it.
+- **Spread arrivals.** Twenty wires meeting one box in a single point is a
+  stain. They now arrive spread over the target's edge — the fan becomes a comb
+  you can count, and each wire stays traceable back to its operation.
+- **An alias is printed once.** `store` appears on the service's use edge, not
+  again on every provider binding in the same corridor.
+- **The legend hides columns.** Clicking `type` (or `provider`, or
+  `capability`) takes that kind out of the layout — a rebuild, so the lanes
+  close up. It travels in the URL as `?hide=type,provider`; the header says what
+  is hidden and the legend item is struck through. Hiding `type` in
+  `video-platform` removes 9 boxes and 17 wires, and the picture stops looking
+  like a staircase. With the layer off, clicking a rail kind asks for the layer
+  rather than hiding a column nobody can see.
 
 ## Editing
 
@@ -170,7 +198,8 @@ half-editable inspector that quietly drops a clause is worse than a viewer.
 
 Edges are `uses`, `bind`, `effect`, `runs`, `seq`, `calls`, `compensate`,
 `needs`, `ui-uses` and `type`. Flow edges are drawn solid and stronger, reference
-edges thin and dotted, and the `Refs` layer decides which of the two you see. Back edges — a compensation, a step
+edges thin and dotted, and the `Refs` layer decides which of the two you see;
+within a layer each class has its own weight (see *Density* above). Back edges — a compensation, a step
 calling an earlier op — are routed under the boxes on purpose: in arcod an edge
 is a dependency, not a data flow, so a backwards arrow must look backwards.
 
@@ -232,7 +261,6 @@ node scripts/verify-samples.mjs  # every arcod demo + every arcod-samples spec
 
 ## Next
 
-- Types and `rules` in the inspector: the last parts that are still read-only.
 - `pre`/`post` clauses, once an expression can be spliced as confidently as a
   name list.
 - Watch mode: rerun on file change over the same server.
