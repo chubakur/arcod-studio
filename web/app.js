@@ -123,19 +123,22 @@ function applyPayload(data) {
   legend();
   paint();
 
-  if (data.diagnostics.length > 0) {
-    const first = data.diagnostics[0];
+  const errors = data.diagnostics.filter((d) => d.severity === 'error');
+  const warnings = data.diagnostics.filter((d) => d.severity !== 'error');
+  if (errors.length > 0) {
     banner(
-      data.diagnostics.length +
-        ' diagnostic' +
-        (data.diagnostics.length === 1 ? '' : 's') +
-        ' — ' +
-        first.code +
-        ': ' +
-        first.message,
+      errors.length + ' error' + (errors.length === 1 ? '' : 's') + ' — ' + errors[0].code + ': ' + errors[0].message,
+      'error',
     );
-  } else if ($('#banner')) {
-    $('#banner').classList.remove('show');
+  } else if (warnings.length > 0) {
+    // A warning is not a red banner: a sample with twenty "no examples" notes is
+    // not broken, and shouting at it would hide the day something is.
+    banner(
+      warnings.length + ' warning' + (warnings.length === 1 ? '' : 's') + ' — ' + warnings[0].code + ': ' + warnings[0].message,
+      'warn',
+    );
+  } else {
+    $('#banner').classList.remove('show', 'warn', 'error');
   }
 }
 
@@ -420,7 +423,9 @@ function initStatic() {
     setTimeout(() => URL.revokeObjectURL(url), 1000);
   });
 
-  banner('Static build: the compiler runs in this tab. Edits stay here until you download the .arc file.');
+  if (!state.data.diagnostics || state.data.diagnostics.length === 0) {
+    banner('Static build: the compiler runs in this tab. Edits stay here until you download the .arc file.');
+  }
 }
 
 function matchIds() {
@@ -1125,10 +1130,12 @@ function sourceExcerpt(node) {
 }
 
 // --------------------------------------------------------------------- helpers
-function banner(text) {
+function banner(text, tone = 'info') {
   const el = $('#banner');
   el.textContent = text;
+  el.classList.remove('warn', 'error');
   el.classList.add('show');
+  if (tone !== 'info') el.classList.add(tone);
 }
 
 function shortPath(file) {

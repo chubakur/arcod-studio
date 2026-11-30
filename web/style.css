@@ -275,3 +275,7 @@ pre.source span { white-space: pre; }
    a file picker and a save button, and nothing else changes. */
 html:not(.static) .static-only { display: none; }
 #sample, #env { max-width: 190px; }
+
+/* Severity, not decoration: red is a broken spec, amber is a note about it. */
+#banner.warn { background: #3a2f16; border-color: #8a6a1f; color: #f0c46b; }
+#banner.error { background: #3a1c1c; border-color: #8a2f2f; color: #ff9a9a; }

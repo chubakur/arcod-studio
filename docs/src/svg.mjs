@@ -117,8 +117,11 @@ export function renderSvg(graph, layout, options = {}) {
 
 function nodeSvg(node) {
   const color = colorFor(node);
+  // A node carrying only warnings is amber, not red: the badge is a severity
+  // signal and a spec with warnings still builds.
+  const hasError = (node.diagnostics ?? []).some((d) => d.severity === 'error');
   const badge = node.diagnostics?.length
-    ? `<circle cx="${node.w - 12}" cy="12" r="7" fill="#ff5f5f"/><text x="${node.w - 12}" y="15.5" text-anchor="middle" font-size="9" font-weight="700" fill="#0b0d13">${node.diagnostics.length}</text>`
+    ? `<circle cx="${node.w - 12}" cy="12" r="7" fill="${hasError ? '#ff5f5f' : '#f0b354'}"/><text x="${node.w - 12}" y="15.5" text-anchor="middle" font-size="9" font-weight="700" fill="#0b0d13">${node.diagnostics.length}</text>`
     : '';
   const sub = node.sub ? truncate(node.sub, 28) : '';
   return [
