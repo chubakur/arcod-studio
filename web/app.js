@@ -177,7 +177,9 @@ function mergeLayout(data) {
 function paint() {
   const stage = $('#stage');
   stage.querySelectorAll('svg').forEach((el) => el.remove());
-  stage.insertAdjacentHTML('beforeend', renderSvg(state.graph, state.layout));
+  // The renderer needs to know which layer is on: it drops reference edges
+  // unless asked, and a module whose only edges are references looked empty.
+  stage.insertAdjacentHTML('beforeend', renderSvg(state.graph, state.layout, { refs: state.data.refs === true }));
   state.svg = stage.querySelector('svg');
   state.nodeEls = new Map();
   state.svg.querySelectorAll('[data-node]').forEach((g) => state.nodeEls.set(g.getAttribute('data-node'), g));
