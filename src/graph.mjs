@@ -184,6 +184,12 @@ export function buildGraph(ast, opts = {}) {
           contract: (member.clauses ?? [])
             .filter((c) => ['pre', 'post', 'on'].includes(c.kind))
             .map((c) => `${c.kind}: ${exprText(c.expr ?? c.value)}`),
+          // Expressions are editable when there is exactly one of the clause:
+          // two `pre:` lines and "the pre clause" stops being a single thing.
+          pre: singleClause(member, 'pre'),
+          post: singleClause(member, 'post'),
+          preCount: (member.clauses ?? []).filter((c) => c.kind === 'pre').length,
+          postCount: (member.clauses ?? []).filter((c) => c.kind === 'post').length,
         },
       });
     }
@@ -418,6 +424,11 @@ function literalText(value) {
     default:
       return value.kind ?? '';
   }
+}
+
+function singleClause(member, kind) {
+  const found = (member.clauses ?? []).filter((c) => c.kind === kind);
+  return found.length === 1 ? exprText(found[0].expr) : null;
 }
 
 function typeText(type) {

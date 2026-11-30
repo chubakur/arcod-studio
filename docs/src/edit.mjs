@@ -7,7 +7,7 @@ const NAME_LIST = /^[A-Za-z_][A-Za-z0-9_]*(\s*,\s*[A-Za-z_][A-Za-z0-9_]*)*$/;
 const EFFECT_LIST = /^[A-Za-z_][A-Za-z0-9_]*(\.[A-Za-z_][A-Za-z0-9_]*)*(\s*,\s*[A-Za-z_][A-Za-z0-9_]*(\.[A-Za-z_][A-Za-z0-9_]*)*)*$/;
 const ROUTE = /^[A-Z][A-Z]*\s+\/\S*$/;
 
-export const EDITABLE = ['route', 'errors', 'effects', 'returns'];
+export const EDITABLE = ['route', 'errors', 'effects', 'returns', 'pre', 'post'];
 
 // A type is not a clause line: it lives after `->` in the operation header, so
 // it gets its own range finder. Permissive on purpose — `arcod check` is the
@@ -94,7 +94,9 @@ const FIELD = {
 };
 
 export function isEditable(field) {
-  return Object.prototype.hasOwnProperty.call(FIELD, field);
+  // The list, not the FIELD table: `pre`/`post` are editable without being
+  // spliced by applyEdit.
+  return EDITABLE.includes(field);
 }
 
 // The clause keyword as the first thing on its line, inside the node's own
@@ -125,6 +127,12 @@ export function clauseRange(opText, field) {
 }
 
 export function applyEdit(opText, field, value) {
+  // An expression clause is spliced against the module by applyClauseEdit: its
+  // range is the expression, not the rest of the line, so this path is wrong
+  // for it by construction.
+  if (field === 'pre' || field === 'post') {
+    throw new Error('"' + field + '" is an expression clause — use applyClauseEdit');
+  }
   const spec = FIELD[field];
   if (!spec) throw new Error('field "' + field + '" is not editable');
   const trimmed = String(value ?? '').trim();
@@ -411,4 +419,39 @@ export function addRule(source, service, rule) {
 function lineIndent(source, offset) {
   const start = source.lastIndexOf('\n', offset) + 1;
   return /^[ \t]*/.exec(source.slice(start, start + 64))[0];
+}
+
+// --------------------------------------------------------------- expressions
+// `pre:` and `post:` are the one clause whose value is an expression, not a
+// name list. The compiler gives that expression its own range, so the splice is
+// as exact as the others: a trailing comment, a multi-line expression and the
+// indentation all stay where the author put them.
+export const EXPR_FIELDS = ['pre', 'post'];
+
+export function looksLikeExpression(value) {
+  const text = String(value ?? '').trim();
+  if (!text || text.length > 400) return false;
+  if (/;/.test(text)) return false;
+  // A dangling operator would swallow the next clause line into the expression:
+  // cheap to refuse here, and the message is better than the parser's.
+  if (/[=+\-*/%&|<>!,]$/.test(text)) return false;
+  let depth = 0;
+  for (const char of text) {
+    if (char === '(' || char === '[' || char === '{') depth += 1;
+    else if (char === ')' || char === ']' || char === '}') depth -= 1;
+    if (depth < 0) return false;
+  }
+  return depth === 0;
+}
+
+export function applyClauseEdit(source, clause, value) {
+  const loc = clause?.expr?.loc;
+  if (!loc || loc.offset == null) throw new Error('this clause carries no source range — reload the spec');
+  const text = String(value ?? '').trim();
+  if (!looksLikeExpression(text)) {
+    throw new Error('a clause is one expression: result != null, title != null');
+  }
+  const before = source.slice(loc.offset, loc.end);
+  if (before === text) return { text: source, changed: false, before, after: text };
+  return { text: source.slice(0, loc.offset) + text + source.slice(loc.end), changed: true, before, after: text };
 }

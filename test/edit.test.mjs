@@ -8,6 +8,7 @@ import {
   addOperation,
   addRule,
   addService,
+  applyClauseEdit,
   applyTypeEdit,
   deleteOperation,
   renameOperation,
@@ -63,7 +64,9 @@ test('bad values are refused before anything is written', () => {
   assert.throws(() => applyEdit(OP, 'route', 'api/messages'), /POST \/v1\/orders/);
   assert.throws(() => applyEdit(OP, 'errors', 'Invalid, '), /comma-separated/);
   assert.throws(() => applyEdit(OP, 'effects', 'store set'), /alias\.name/);
-  assert.throws(() => applyEdit(OP, 'post', 'true'), /not editable/);
+  // `post` is editable now, but it is an expression clause: this path must not
+  // pretend the rest of the line is its range.
+  assert.throws(() => applyEdit(OP, 'post', 'true'), /use applyClauseEdit/);
 });
 
 test('a clause the node does not have cannot be invented', () => {
@@ -334,4 +337,42 @@ test('a rule that is already there, or is malformed, is refused', () => {
     () => addRule(text, { name: 'X', loc: { offset: 0, end: 10 }, rules: [] }, 'unique A.b'),
     /no rules block/,
   );
+});
+
+// -------------------------------------------------------------- expressions
+test('a pre/post expression is replaced by its own range', () => {
+  const source = 'op a() -> int {\n  pre: x != null // why\n}\n';
+  const at = source.indexOf('x != null');
+  const clause = { kind: 'pre', expr: { loc: { offset: at, end: at + 9 } } };
+  const result = applyClauseEdit(source, clause, 'x > 0');
+  assert.equal(result.before, 'x != null');
+  assert.equal(result.text, 'op a() -> int {\n  pre: x > 0 // why\n}\n');
+});
+
+test('a multi-line expression is replaced whole', () => {
+  const source = 'op a() -> int {\n  post: a &&\n    b\n}\n';
+  const at = source.indexOf('a &&');
+  const clause = { kind: 'post', expr: { loc: { offset: at, end: at + 10 } } };
+  const result = applyClauseEdit(source, clause, 'a && b');
+  assert.ok(result.text.includes('post: a && b\n}'));
+});
+
+test('a dangling operator is refused instead of eating the next line', () => {
+  const source = 'op a() -> int {\n  pre: x != null\n}\n';
+  const at = source.indexOf('x != null');
+  const clause = { kind: 'pre', expr: { loc: { offset: at, end: at + 9 } } };
+  assert.throws(() => applyClauseEdit(source, clause, 'result != '), /one expression/);
+  assert.throws(() => applyClauseEdit(source, clause, 'a(b'), /one expression/);
+  assert.throws(() => applyClauseEdit(source, clause, ''), /one expression/);
+});
+
+test('editing an expression is no-op when the text is the same', () => {
+  const source = 'op a() -> int {\n  pre: x != null\n}\n';
+  const at = source.indexOf('x != null');
+  const clause = { kind: 'pre', expr: { loc: { offset: at, end: at + 9 } } };
+  assert.equal(applyClauseEdit(source, clause, 'x != null').changed, false);
+});
+
+test('applyEdit refuses an expression clause: the range would be wrong', () => {
+  assert.throws(() => applyEdit('  pre: x != null\n', 'pre', 'y'), /use applyClauseEdit/);
 });

@@ -14,10 +14,12 @@ import { renderSvg } from '../src/svg.mjs';
 import {
   addOperation,
   addRule,
+  applyClauseEdit,
   addService,
   applyTypeEdit,
   applyEdit,
   deleteOperation,
+  EXPR_FIELDS,
   isEditable,
   renameOperation,
   spliceModule,
@@ -336,6 +338,34 @@ async function handleEdit(request) {
 
   const file = resolveSpecPath(fresh);
   const source = readFileSync(file, 'utf8');
+
+  // `pre:` and `post:` are expressions with their own range, so they are spliced
+  // against the module, not against a slice of the operation.
+  if (EXPR_FIELDS.includes(field)) {
+    const clause = (member.clauses ?? []).find((c) => c.kind === field);
+    if (!clause) return { status: 400, body: { ok: false, error: 'this operation has no "' + field + '" clause' } };
+    const total = (member.clauses ?? []).filter((c) => c.kind === field).length;
+    if (total > 1) {
+      return { status: 400, body: { ok: false, error: 'this operation has ' + total + ' "' + field + '" clauses — edit them in your editor' } };
+    }
+    let clauseEdit;
+    try {
+      clauseEdit = applyClauseEdit(source, clause, value);
+    } catch (error) {
+      return { status: 400, body: { ok: false, error: error.message } };
+    }
+    const wantedClause = wantedEnv(env);
+    if (!clauseEdit.changed) {
+      return { status: 200, body: { ok: true, changed: false, payload: payloadFor(wantedClause) } };
+    }
+    const clauseResult = commit(source, file, clauseEdit.text, wantedClause);
+    if (clauseResult.body.ok) {
+      clauseResult.body.before = clauseEdit.before;
+      clauseResult.body.after = clauseEdit.after;
+    }
+    return clauseResult;
+  }
+
   const opText = source.slice(member.loc.offset, member.loc.end);
 
   let edited;

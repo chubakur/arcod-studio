@@ -6,21 +6,23 @@
 // disk, or run a process. So a check here is a spec-only check, and a save is a
 // download.
 
-import { parse } from './vendor/arcod/parser.js?v=1f4b02e2';
-import { check } from './vendor/arcod/check.js?v=1f4b02e2';
-import { buildGraph } from '../src/graph.mjs?v=1f4b02e2';
-import { layoutGraph } from '../src/layout.mjs?v=1f4b02e2';
+import { parse } from './vendor/arcod/parser.js?v=152ec326';
+import { check } from './vendor/arcod/check.js?v=152ec326';
+import { buildGraph } from '../src/graph.mjs?v=152ec326';
+import { layoutGraph } from '../src/layout.mjs?v=152ec326';
 import {
   addOperation,
   addRule,
+  applyClauseEdit,
   addService,
   applyEdit,
   applyTypeEdit,
   deleteOperation,
+  EXPR_FIELDS,
   isEditable,
   renameOperation,
   spliceModule,
-} from '../src/edit.mjs?v=1f4b02e2';
+} from '../src/edit.mjs?v=152ec326';
 
 // W018 says "this operation has no body"; in a browser there are no impl files
 // to look at, so it would fire on every templated operation and mean nothing.
@@ -154,6 +156,22 @@ export function createStaticBackend({ source, name = 'main.arc' }) {
       }
       const hit = lookup(ast, nodeId);
       if (!hit) return Promise.resolve({ status: 404, body: { ok: false, error: 'no such operation: ' + nodeId } });
+      if (EXPR_FIELDS.includes(field)) {
+        const clause = (hit.member.clauses ?? []).find((c) => c.kind === field);
+        const total = (hit.member.clauses ?? []).filter((c) => c.kind === field).length;
+        if (!clause) return Promise.resolve(fail('this operation has no "' + field + '" clause'));
+        if (total > 1) return Promise.resolve(fail('this operation has ' + total + ' "' + field + '" clauses'));
+        let clauseEdit;
+        try {
+          clauseEdit = applyClauseEdit(text, clause, value);
+        } catch (error) {
+          return Promise.resolve(fail(error.message));
+        }
+        if (!clauseEdit.changed) {
+          return Promise.resolve({ status: 200, body: { ok: true, changed: false, payload: payloadFor(env ?? view.env, view.refs) } });
+        }
+        return Promise.resolve(commit(clauseEdit.text, env, { before: clauseEdit.before, after: clauseEdit.after }));
+      }
       const opText = text.slice(hit.member.loc.offset, hit.member.loc.end);
       let edited;
       try {

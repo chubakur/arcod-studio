@@ -158,6 +158,24 @@ try {
     'a rule the checker rejects is reverted',
     (await post2('/api/add-rule', { serviceName: service.label, rule: 'unique Task.nope' })).status === 422,
   );
+
+  // ---- a pre/post expression, spliced by its own range
+  const guard = graph.nodes.find((n) => n.kind === 'op' && n.details?.post);
+  const beforeExpr = readFileSync(specFile, 'utf8');
+  const original = guard.details.post;
+  const edited = await post2('/api/edit', { nodeId: guard.id, field: 'post', value: original + ' && result != 0' });
+  const afterExpr = readFileSync(specFile, 'utf8');
+  check('a post condition can be rewritten', edited.status === 200 && edited.body.ok === true, edited.body.error);
+  check('the expression landed in the file', afterExpr.includes('post: ' + original + ' && result != 0'));
+  check('exactly one line changed for the expression', diffLines(beforeExpr, afterExpr).length === 1);
+  check(
+    'a dangling operator is refused before the file is touched',
+    (await post2('/api/edit', { nodeId: guard.id, field: 'post', value: 'result != ' })).status === 400,
+  );
+  check(
+    'a pre clause that is not there cannot be invented',
+    (await post2('/api/edit', { nodeId: guard.id, field: 'pre', value: 'x != null' })).status === 400,
+  );
 } catch (error) {
   check('harness', false, error.message);
 } finally {

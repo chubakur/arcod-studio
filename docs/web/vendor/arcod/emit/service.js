@@ -1,25 +1,25 @@
-import { dialectNamed } from '../dialects.js?v=1f4b02e2';
-import { asOnce } from '../check.js?v=1f4b02e2';
-import { HANDLER_TEMPLATES, templateFor } from '../templates.js?v=1f4b02e2';
-import { referenceBodies } from '../reference.js?v=1f4b02e2';
-import { SQL_STORE_SOURCE } from './sql-store.js?v=1f4b02e2';
-import { PG_STORE_SOURCE, PG_SQL_STORE_SOURCE } from './pg-store.js?v=1f4b02e2';
-import { IDENTITY_SOURCE } from './identity.js?v=1f4b02e2';
-import { BLOB_SOURCE } from './blob.js?v=1f4b02e2';
-import { LLM_SOURCE } from './llm.js?v=1f4b02e2';
-import { endpointSource } from './endpoint.js?v=1f4b02e2';
-import { olapRuntime } from './olap-runtime.js?v=1f4b02e2';
-import { mailRuntime } from './mail-runtime.js?v=1f4b02e2';
-import { olapTableNamesFromBodies, olapTablesFromTypes, olapUseOptions } from './olap.js?v=1f4b02e2';
-import { STREAM_SOURCE } from './stream.js?v=1f4b02e2';
-import { TX_GATE_SOURCE } from './tx-gate.js?v=1f4b02e2';
-import { QUEUE_SOURCE, QUEUE_SHUTDOWN, OUTBOX_SHUTDOWN, OUTBOX_SOURCE, outboxSource, consumerSource } from './queue.js?v=1f4b02e2';
-import { storageKind, storageUse } from '../capabilities.js?v=1f4b02e2';
-import { localEnvironment } from './compose.js?v=1f4b02e2';
-import { endpointEnv } from '../providers.js?v=1f4b02e2';
-import { baseType, entitiesFromBodies, fieldDefault, migrationPlan, recordColumns } from '../migrate.js?v=1f4b02e2';
-import { boundsOf, constraintTable, lengthBoundsOf } from '../constraints.js?v=1f4b02e2';
-import { inputKinds as contractInputKinds, parseRoute, successOutcomes } from './contract.js?v=1f4b02e2';
+import { dialectNamed } from '../dialects.js?v=152ec326';
+import { asOnce } from '../check.js?v=152ec326';
+import { HANDLER_TEMPLATES, templateFor } from '../templates.js?v=152ec326';
+import { referenceBodies } from '../reference.js?v=152ec326';
+import { SQL_STORE_SOURCE } from './sql-store.js?v=152ec326';
+import { PG_STORE_SOURCE, PG_SQL_STORE_SOURCE } from './pg-store.js?v=152ec326';
+import { IDENTITY_SOURCE } from './identity.js?v=152ec326';
+import { BLOB_SOURCE } from './blob.js?v=152ec326';
+import { LLM_SOURCE } from './llm.js?v=152ec326';
+import { endpointSource } from './endpoint.js?v=152ec326';
+import { olapRuntime } from './olap-runtime.js?v=152ec326';
+import { mailRuntime } from './mail-runtime.js?v=152ec326';
+import { olapTableNamesFromBodies, olapTablesFromTypes, olapUseOptions } from './olap.js?v=152ec326';
+import { STREAM_SOURCE } from './stream.js?v=152ec326';
+import { TX_GATE_SOURCE } from './tx-gate.js?v=152ec326';
+import { QUEUE_SOURCE, QUEUE_SHUTDOWN, OUTBOX_SHUTDOWN, OUTBOX_SOURCE, outboxSource, consumerSource } from './queue.js?v=152ec326';
+import { storageKind, storageUse } from '../capabilities.js?v=152ec326';
+import { localEnvironment } from './compose.js?v=152ec326';
+import { endpointEnv } from '../providers.js?v=152ec326';
+import { baseType, entitiesFromBodies, fieldDefault, migrationPlan, recordColumns } from '../migrate.js?v=152ec326';
+import { boundsOf, constraintTable, lengthBoundsOf } from '../constraints.js?v=152ec326';
+import { inputKinds as contractInputKinds, parseRoute, successOutcomes } from './contract.js?v=152ec326';
 // "publish(topic, message) -> Receipt" -> { name: 'publish', params: [...] }.
 // A signature the compiler cannot read is skipped: the emitter never writes a
 // method it does not understand.
@@ -122,10 +122,10 @@ function pluginWireSource(bindings) {
         '',
     ].join('\n');
 }
-const SERVICE_TEMPLATE = `import http from '../shim/http.js?v=1f4b02e2';
-import net from '../shim/net.js?v=1f4b02e2';
-import { randomUUID, randomBytes, scryptSync, timingSafeEqual } from '../shim/crypto.js?v=1f4b02e2';
-import { AsyncLocalStorage } from '../shim/async_hooks.js?v=1f4b02e2';
+const SERVICE_TEMPLATE = `import http from '../shim/http.js?v=152ec326';
+import net from '../shim/net.js?v=152ec326';
+import { randomUUID, randomBytes, scryptSync, timingSafeEqual } from '../shim/crypto.js?v=152ec326';
+import { AsyncLocalStorage } from '../shim/async_hooks.js?v=152ec326';
 
 const CONFIG = __CONFIG__;
 CONFIG.timeoutMs = Number(process.env.ARCod_TIMEOUT_MS || CONFIG.timeoutMs || 30000);
@@ -2057,7 +2057,7 @@ server.listen(PORT, '0.0.0.0', () => {
 
 __SHUTDOWN__
 `;
-const CRYPTO_IMPORT = "import { randomUUID, randomBytes, scryptSync, timingSafeEqual } from '../shim/crypto.js?v=1f4b02e2';";
+const CRYPTO_IMPORT = "import { randomUUID, randomBytes, scryptSync, timingSafeEqual } from '../shim/crypto.js?v=152ec326';";
 // The store sources are standalone modules for their own tests; inside the
 // service the net/crypto imports come from the template, so strip them and
 // bind the single name the client needs.
@@ -2084,7 +2084,7 @@ function ipv4FirstPreamble(mod) {
     }));
     if (!byHost)
         return '';
-    return "import dns from '../shim/dns.js?v=1f4b02e2';\ndns.setDefaultResultOrder('ipv4first');\n";
+    return "import dns from '../shim/dns.js?v=152ec326';\ndns.setDefaultResultOrder('ipv4first');\n";
 }
 // __HEALTH_CHECK__: the probe body. A single store keeps the shape it always
 // had; a two-store sql service names every base in stores and answers 503
@@ -2439,7 +2439,7 @@ function cryptoImportFor(svc, withBodies, dialect = 'mysql') {
     if (svc.uses.some((use) => use.capability === 'blob' || use.capability.endsWith('.blob'))) {
         names.push('createHash', 'createHmac');
     }
-    return "import { " + [...new Set(names)].join(', ') + " } from '../shim/crypto.js?v=1f4b02e2';";
+    return "import { " + [...new Set(names)].join(', ') + " } from '../shim/crypto.js?v=152ec326';";
 }
 export function emitService(mod, options = {}) {
     const svc = pickService(mod, options.service);

@@ -2,11 +2,11 @@
 // Nothing here writes to the spec: the canvas is rebuilt from the compiler's AST
 // on every run, so the text stays the only source of truth.
 
-import { renderSvg, colorFor, edgeColor, kindLabel } from '../src/svg.mjs?v=1f4b02e2';
-import { layoutGraph } from '../src/layout.mjs?v=1f4b02e2';
-import { neighbourhood } from '../src/graph.mjs?v=1f4b02e2';
-import { createBackend } from './backend.js?v=1f4b02e2';
-import { buildHash, decodeSpec, encodeSpec, readHash } from './share.js?v=1f4b02e2';
+import { renderSvg, colorFor, edgeColor, kindLabel } from '../src/svg.mjs?v=152ec326';
+import { layoutGraph } from '../src/layout.mjs?v=152ec326';
+import { neighbourhood } from '../src/graph.mjs?v=152ec326';
+import { createBackend } from './backend.js?v=152ec326';
+import { buildHash, decodeSpec, encodeSpec, readHash } from './share.js?v=152ec326';
 
 const state = {
   data: null,
@@ -749,12 +749,16 @@ function renderAside(node) {
   // Everything else stays read-only on purpose: a half-editable inspector that
   // silently drops a clause would be worse than a viewer.
   if (editableNode) {
-    const fields = ['route', 'returns', 'errors', 'effects'].filter((field) =>
+    // A `pre:` or `post:` line is editable only when there is exactly one of
+    // it: with two, "the clause" is not a single range any more.
+    const fields = ['route', 'returns', 'pre', 'post', 'errors', 'effects'].filter((field) =>
       field === 'route'
         ? Boolean(details.route)
         : field === 'returns'
           ? Boolean(details.returns)
-          : Array.isArray(details[field]) && details[field].length > 0,
+          : field === 'pre' || field === 'post'
+            ? Boolean(details[field]) && (field === 'pre' ? details.preCount : details.postCount) === 1
+            : Array.isArray(details[field]) && details[field].length > 0,
     );
     const editables = [renameRow(node, details)];
     for (const field of fields) editables.push(editRow(node, field));
@@ -796,10 +800,8 @@ function renderAside(node) {
 
 function editRow(node, field) {
   const details = node.details || {};
-  const original =
-    field === 'route' || field === 'returns'
-      ? String(details[field] ?? '')
-      : (details[field] ?? []).join(', ');
+  const scalar = ['route', 'returns', 'pre', 'post'].includes(field);
+  const original = scalar ? String(details[field] ?? '') : (details[field] ?? []).join(', ');
 
   const wrap = document.createElement('div');
   wrap.className = 'edit-wrap';

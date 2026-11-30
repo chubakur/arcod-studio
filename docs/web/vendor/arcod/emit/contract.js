@@ -1,4 +1,4 @@
-import { baseType } from '../migrate.js?v=1f4b02e2';
+import { baseType } from '../migrate.js?v=152ec326';
 // 'post /v1/items' and 'POST /v1/items' are one route: check looks the method
 // up case-insensitively (A070), the runtime compares it uppercased. Emitting
 // the written casing made a lowercase route answer 404 forever, so every

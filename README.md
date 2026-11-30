@@ -179,8 +179,16 @@ block's closing brace at the indent of the rule above — the same shape as addi
 an operation. The checker has an opinion (`A054: unique Task.nope does not name a
 field of a record type`), and a rule it rejects is reverted like everything else.
 
-Not editable yet, on purpose: invariants and `pre`/`post` clauses. A
-half-editable inspector that quietly drops a clause is worse than a viewer.
+`pre:` and `post:` are the one clause whose value is an expression, not a name
+list, and the compiler gives that expression its own `Loc`. So the inspector
+replaces exactly the expression: a trailing comment after it stays, a multi-line
+expression is replaced whole, and the indentation is untouched. Two guards worth
+knowing: a value that ends in a dangling operator is refused (`result != ` would
+swallow the next clause line into the expression), and an operation with two
+`pre:` lines exposes neither — "the pre clause" stops being one range.
+
+Not editable yet, on purpose: invariants, `atomic` blocks and `on error` handlers.
+A half-editable inspector that quietly drops a clause is worse than a viewer.
 
 ## What is on the canvas
 
