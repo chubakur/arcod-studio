@@ -40,7 +40,7 @@ ARCOD_BIN, or on PATH.
 `;
 
 const argv = process.argv.slice(2);
-const flags = { out: 'graph.json', svg: null, serve: null, stdout: false, check: true, env: 'all', refs: false };
+const flags = { out: 'graph.json', svg: null, serve: null, stdout: false, check: true, env: 'all', refs: 'auto' };
 let spec = null;
 
 for (let i = 0; i < argv.length; i += 1) {
@@ -173,12 +173,17 @@ const fileText = (() => {
 // --serve, so the picture cannot differ between the two.
 function makePayload(env, refs) {
   const graph = buildGraph(ast, { types: true, env: env === 'all' ? undefined : env });
-  const layout = layoutGraph(graph, { refs });
+  // Auto: a module whose only structure is references (no calls, no saga steps)
+  // would draw as a handful of unconnected boxes with the layer off. If there is
+  // no flow to show, show the references instead of an empty picture.
+  let useRefs = refs;
+  if (refs === 'auto') useRefs = layoutGraph(graph, { refs: false }).edges.length === 0;
+  const layout = layoutGraph(graph, { refs: useRefs });
   return {
     generatedAt: new Date().toISOString(),
     spec: specPath,
     env,
-    refs,
+    refs: useRefs,
     environments,
     module: graph.module,
     nodes: graph.nodes,
@@ -197,7 +202,7 @@ function makePayload(env, refs) {
 
 const cache = new Map();
 const payloadFor = (env, refs = flags.refs) => {
-  const key = env + (refs ? '|refs' : '');
+  const key = env + '|' + String(refs);
   if (!cache.has(key)) cache.set(key, makePayload(env, refs));
   return cache.get(key);
 };
@@ -214,7 +219,8 @@ if (flags.stdout) {
 
 if (flags.svg) {
   const graph = buildGraph(ast, { types: true, env: flags.env === 'all' ? undefined : flags.env });
-  const svg = renderSvg(graph, layoutGraph(graph, { refs: flags.refs }), { background: '#0f1117', refs: flags.refs });
+  const refs = payload.refs === true;
+  const svg = renderSvg(graph, layoutGraph(graph, { refs }), { background: '#0f1117', refs });
   writeFileSync(resolve(flags.svg), svg);
   console.error('arcod-graph: svg -> ' + resolve(flags.svg));
 }
@@ -540,7 +546,7 @@ if (flags.serve) {
       // leave a hole where it used to be.
       const env = url.searchParams.get('env') ?? flags.env;
       const refsParam = url.searchParams.get('refs');
-      const refs = refsParam == null ? flags.refs : refsParam !== 'off';
+      const refs = refsParam == null ? 'auto' : refsParam !== 'off';
       if (env !== 'all' && !environments.includes(env)) {
         res.writeHead(400, { 'content-type': 'application/json; charset=utf-8' });
         res.end(JSON.stringify({ error: 'unknown environment: ' + env, environments }));

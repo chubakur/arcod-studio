@@ -49,6 +49,10 @@ are part of the layout, so hiding them narrows the picture instead of leaving a
 gap where a provider used to be. The header says what is hidden —
 `43/66 nodes · 12 edges · refs hidden`.
 
+If a module has **no** flow edges at all — `examples/tasks` is services and
+operations, nothing calls anything — the layer turns itself on. An honest empty
+canvas is still an empty canvas.
+
 ## Editing
 
 An operation's `name`, `route`, `returns`, `errors` and `effects` are editable

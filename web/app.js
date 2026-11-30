@@ -27,9 +27,12 @@ async function init() {
   try {
     // ?env=prod makes a link shareable; the value is validated by the server.
     const search = new URLSearchParams(location.search);
-    state.refs = search.get('refs') === 'all';
+    const refsParam = search.get('refs');
+    state.refs = refsParam === 'all';
     const wanted = search.get('env') ?? '';
-    data = await loadGraph(wanted, state.refs);
+    // No ?refs= means "let the server decide": a module with no flow at all is
+    // drawn with its references, because an empty canvas helps nobody.
+    data = await loadGraph(wanted, refsParam == null ? undefined : refsParam === 'all');
   } catch (error) {
     banner('Cannot load /graph.json — start the viewer with "arcod-graph <spec> --serve". (' + error.message + ')');
     return;
@@ -45,10 +48,12 @@ async function init() {
   if (node && state.nodeEls.has(node)) select(node);
 }
 
-async function loadGraph(env, refs = state.refs) {
+// refs: true / false is an explicit choice, undefined is "let the server pick".
+async function loadGraph(env, refs) {
   const params = new URLSearchParams();
   if (env && env !== 'all') params.set('env', env);
-  if (refs) params.set('refs', 'all');
+  if (refs === true) params.set('refs', 'all');
+  else if (refs === false) params.set('refs', 'off');
   const url = '/graph.json' + (params.toString() ? '?' + params.toString() : '');
   const res = await fetch(url, { cache: 'no-store' });
   if (!res.ok) {
