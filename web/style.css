@@ -251,3 +251,20 @@ pre.source span { white-space: pre; }
 .note.good { color: #63d2a0; }
 .note.bad { color: #ff8f8f; }
 .note.pending { color: var(--muted); }
+
+.add-form .row.edit { margin-bottom: 6px; }
+.add-actions { display: flex; align-items: center; gap: 8px; margin-top: 2px; }
+.add-actions button.save,
+.add-form > button.save {
+  background: var(--panel-2);
+  border: 1px solid var(--line);
+  color: var(--text);
+  border-radius: 6px;
+  font-size: 10.5px;
+  padding: 5px 9px;
+  cursor: pointer;
+}
+.add-actions button.save:hover:not(:disabled),
+.add-form > button.save:hover:not(:disabled) { border-color: var(--accent); color: var(--accent); }
+.add-form button.save.danger { border-color: #a33; color: #ff8f8f; }
+.add-form button.save:disabled { opacity: 0.4; cursor: default; }

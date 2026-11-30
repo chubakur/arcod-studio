@@ -475,6 +475,9 @@ function renderAside(node) {
     }
   }
 
+  if (node.kind === 'service') aside.appendChild(addOperationSection(node));
+  if (editableNode) aside.appendChild(deleteOperationSection(node));
+
   const out = state.graph.edges.filter((e) => e.from === node.id);
   const inc = state.graph.edges.filter((e) => e.to === node.id);
   if (out.length > 0) aside.appendChild(links('outgoing', out, 'to'));
@@ -606,6 +609,165 @@ function editRow(node, field) {
   wrap.appendChild(row);
   wrap.appendChild(note);
   return wrap;
+}
+
+// Adding a node is the same transaction as editing one: the server inserts a
+// block inside the service's contract and keeps it only if arcod check agrees.
+function addOperationSection(node) {
+  const box = document.createElement('section');
+  const heading = document.createElement('h3');
+  heading.textContent = 'add operation';
+  box.appendChild(heading);
+
+  const wrap = document.createElement('div');
+  wrap.className = 'add-form';
+
+  const service = String(node.label ?? '');
+  const fields = [
+    { key: 'name', placeholder: 'archive', value: '' },
+    { key: 'route', placeholder: 'POST /v1/tasks/archive', value: 'POST /v1/' + service.toLowerCase() },
+    { key: 'returns', placeholder: 'Task', value: 'string' },
+  ];
+
+  const inputs = new Map();
+  for (const field of fields) {
+    const row = document.createElement('div');
+    row.className = 'row edit';
+    const key = document.createElement('span');
+    key.className = 'k';
+    key.textContent = field.key;
+    const value = document.createElement('span');
+    value.className = 'v';
+    const input = document.createElement('input');
+    input.value = field.value;
+    input.placeholder = field.placeholder;
+    input.spellcheck = false;
+    input.setAttribute('aria-label', 'new operation ' + field.key);
+    inputs.set(field.key, input);
+    value.appendChild(input);
+    row.appendChild(key);
+    row.appendChild(value);
+    wrap.appendChild(row);
+  }
+
+  const actions = document.createElement('div');
+  actions.className = 'add-actions';
+  const button = document.createElement('button');
+  button.className = 'save';
+  button.type = 'button';
+  button.textContent = 'add operation';
+  const note = document.createElement('span');
+  note.className = 'note';
+  actions.appendChild(button);
+  actions.appendChild(note);
+  wrap.appendChild(actions);
+
+  button.addEventListener('click', async () => {
+    const name = inputs.get('name').value.trim();
+    if (!name) {
+      note.textContent = 'name is required';
+      note.className = 'note bad';
+      return;
+    }
+    button.disabled = true;
+    note.textContent = 'arcod check…';
+    note.className = 'note pending';
+    try {
+      const res = await fetch('/api/add-op', {
+        method: 'POST',
+        headers: { 'content-type': 'application/json' },
+        body: JSON.stringify({
+          serviceName: service,
+          name,
+          route: inputs.get('route').value.trim(),
+          returns: inputs.get('returns').value.trim(),
+          env: state.data.env,
+        }),
+      });
+      const body = await res.json();
+      if (!body.ok) {
+        note.textContent = body.error || 'rejected';
+        note.className = 'note bad';
+        return;
+      }
+      applyPayload(body.payload);
+      if (body.added && state.nodeEls.has(body.added)) select(body.added, { scroll: false });
+    } catch (error) {
+      note.textContent = 'cannot reach the server: ' + error.message;
+      note.className = 'note bad';
+    } finally {
+      button.disabled = false;
+    }
+  });
+
+  box.appendChild(wrap);
+  return box;
+}
+
+function deleteOperationSection(node) {
+  const box = document.createElement('section');
+  const heading = document.createElement('h3');
+  heading.textContent = 'remove';
+  box.appendChild(heading);
+
+  const wrap = document.createElement('div');
+  wrap.className = 'add-form';
+  const button = document.createElement('button');
+  button.className = 'save';
+  button.type = 'button';
+  button.textContent = 'delete operation';
+  const note = document.createElement('span');
+  note.className = 'note';
+  wrap.appendChild(button);
+  wrap.appendChild(note);
+
+  let armed = false;
+  let timer = null;
+  const disarm = () => {
+    armed = false;
+    button.textContent = 'delete operation';
+    button.classList.remove('danger');
+  };
+
+  button.addEventListener('click', async () => {
+    if (!armed) {
+      armed = true;
+      button.textContent = 'click again to delete';
+      button.classList.add('danger');
+      timer = setTimeout(disarm, 4000);
+      return;
+    }
+    clearTimeout(timer);
+    disarm();
+    button.disabled = true;
+    note.textContent = 'arcod check…';
+    note.className = 'note pending';
+    const serviceId = node.id.replace(/^(op|job):([^.]+)\..*$/, 'svc:$2');
+    try {
+      const res = await fetch('/api/delete-op', {
+        method: 'POST',
+        headers: { 'content-type': 'application/json' },
+        body: JSON.stringify({ nodeId: node.id, env: state.data.env }),
+      });
+      const body = await res.json();
+      if (!body.ok) {
+        note.textContent = body.error || 'rejected';
+        note.className = 'note bad';
+        return;
+      }
+      applyPayload(body.payload);
+      if (state.nodeEls.has(serviceId)) select(serviceId, { scroll: false });
+      else clearSelection();
+    } catch (error) {
+      note.textContent = 'cannot reach the server: ' + error.message;
+      note.className = 'note bad';
+    } finally {
+      button.disabled = false;
+    }
+  });
+
+  box.appendChild(wrap);
+  return box;
 }
 
 function section(heading, nodes) {

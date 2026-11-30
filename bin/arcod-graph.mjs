@@ -11,7 +11,7 @@ import { fileURLToPath } from 'node:url';
 import { buildGraph } from '../src/graph.mjs';
 import { layoutGraph } from '../src/layout.mjs';
 import { renderSvg } from '../src/svg.mjs';
-import { applyEdit, isEditable, spliceModule } from '../src/edit.mjs';
+import { addOperation, applyEdit, deleteOperation, isEditable, spliceModule } from '../src/edit.mjs';
 
 const ROOT = resolve(dirname(fileURLToPath(import.meta.url)), '..');
 const USAGE = `arcod-graph — draw an .arc spec
@@ -228,7 +228,14 @@ function compileAst() {
   if (!result.stdout || !result.stdout.trim().startsWith('{')) {
     throw new Error((result.stderr || result.stdout || 'compiler produced no AST').trim());
   }
-  return JSON.parse(result.stdout);
+  const parsed = JSON.parse(result.stdout);
+  // A parse error still prints JSON: {"error":"parse failed","diagnostics":[...]}.
+  // Treating that envelope as an AST would hand an empty module to the canvas.
+  if (parsed.error) {
+    const first = Array.isArray(parsed.diagnostics) ? parsed.diagnostics[0] : null;
+    throw new Error(parsed.error + (first ? ': ' + first.message : ''));
+  }
+  return parsed;
 }
 
 function runCheck() {
@@ -242,7 +249,14 @@ function runCheck() {
   }
   try {
     const parsed = JSON.parse(text);
-    return Array.isArray(parsed) ? parsed : [];
+    if (Array.isArray(parsed)) return parsed;
+    // Parse failure: the report is an object, not a list. Missing this shape
+    // would make a broken file look clean and let it stay on disk.
+    if (Array.isArray(parsed.diagnostics)) return parsed.diagnostics;
+    if (parsed.error) {
+      return [{ severity: 'error', code: 'parse', file: specPath, range: { line: 1, col: 1 }, message: parsed.error }];
+    }
+    return [];
   } catch {
     return [{ severity: 'error', code: 'A000', file: specPath, range: { line: 1, col: 1 }, message: text.slice(0, 400) }];
   }
@@ -310,12 +324,24 @@ async function handleEdit(request) {
     return { status: 400, body: { ok: false, error: error.message } };
   }
 
-  const wanted = env && env !== 'all' && environments.includes(env) ? env : 'all';
+  const wanted = wantedEnv(env);
   if (!edited.changed) {
     return { status: 200, body: { ok: true, changed: false, payload: payloadFor(wanted) } };
   }
 
-  writeAtomic(file, spliceModule(source, member.loc, edited.text));
+  const result = commit(source, file, spliceModule(source, member.loc, edited.text), wanted);
+  if (result.body.ok) {
+    result.body.before = edited.before;
+    result.body.after = edited.after;
+  }
+  return result;
+}
+
+// One transaction for every write: put the new bytes in place, ask the compiler,
+// put the old bytes back if it says no. No endpoint gets its own idea of when a
+// file is good enough to keep.
+function commit(source, file, next, wanted) {
+  writeAtomic(file, next);
   const diagnostics = runCheck();
   const errors = diagnostics.filter((d) => d.severity === 'error');
   if (errors.length > 0) {
@@ -325,31 +351,81 @@ async function handleEdit(request) {
       body: {
         ok: false,
         reverted: true,
-        error: 'arcod check rejected the edit — ' + errors[0].code + ': ' + errors[0].message,
+        error: 'arcod check rejected the change — ' + errors[0].code + ': ' + errors[0].message,
         diagnostics: errors,
       },
     };
   }
-
   try {
     ast = compileAst();
     cache.clear();
   } catch (error) {
     writeAtomic(file, source);
-    return { status: 422, body: { ok: false, reverted: true, error: 'compiler could not re-read the file: ' + error.message } };
+    return {
+      status: 422,
+      body: { ok: false, reverted: true, error: 'compiler could not re-read the file: ' + error.message },
+    };
+  }
+  return { status: 200, body: { ok: true, changed: true, diagnostics, payload: payloadFor(wanted) } };
+}
+
+async function handleAddOp(request) {
+  const { serviceName, name, route, returns, env } = request ?? {};
+  if (!serviceName) return { status: 400, body: { ok: false, error: 'serviceName is required' } };
+
+  let fresh;
+  try {
+    fresh = compileAst();
+  } catch (error) {
+    return { status: 500, body: { ok: false, error: 'compiler failed: ' + error.message } };
+  }
+  const service = (fresh.services ?? []).find((s) => s.name === serviceName);
+  if (!service) return { status: 404, body: { ok: false, error: 'no such service: ' + serviceName } };
+
+  const file = resolveSpecPath(fresh);
+  const source = readFileSync(file, 'utf8');
+  let addition;
+  try {
+    addition = addOperation(source, service, { name, route, returns });
+  } catch (error) {
+    return { status: 400, body: { ok: false, error: error.message } };
   }
 
-  return {
-    status: 200,
-    body: {
-      ok: true,
-      changed: true,
-      before: edited.before,
-      after: edited.after,
-      diagnostics,
-      payload: payloadFor(wanted),
-    },
-  };
+  const result = commit(source, file, addition.text, wantedEnv(env));
+  if (result.body.ok) result.body.added = addition.added;
+  return result;
+}
+
+async function handleDeleteOp(request) {
+  const parsed = parseNodeId(request?.nodeId);
+  if (!parsed) return { status: 400, body: { ok: false, error: 'unknown node id: ' + request?.nodeId } };
+
+  let fresh;
+  try {
+    fresh = compileAst();
+  } catch (error) {
+    return { status: 500, body: { ok: false, error: 'compiler failed: ' + error.message } };
+  }
+  const service = (fresh.services ?? []).find((s) => s.name === parsed.service);
+  const member = (service?.contract ?? []).find((m) => m.name === parsed.name);
+  if (!service || !member) return { status: 404, body: { ok: false, error: 'no such operation: ' + request.nodeId } };
+
+  const file = resolveSpecPath(fresh);
+  const source = readFileSync(file, 'utf8');
+  let removal;
+  try {
+    removal = deleteOperation(source, member);
+  } catch (error) {
+    return { status: 400, body: { ok: false, error: error.message } };
+  }
+
+  const result = commit(source, file, removal.text, wantedEnv(request?.env));
+  if (result.body.ok) result.body.removed = request.nodeId;
+  return result;
+}
+
+function wantedEnv(env) {
+  return env && env !== 'all' && environments.includes(env) ? env : 'all';
 }
 
 // --------------------------------------------------------------------- serving
@@ -366,14 +442,18 @@ if (flags.serve) {
   let editing = Promise.resolve();
   const server = createServer((req, res) => {
     const url = new URL(req.url ?? '/', 'http://localhost');
-    if (req.method === 'POST' && url.pathname === '/api/edit') {
-      // Serialized: two panels saving at once must not interleave two splices
-      // on the same file.
+    if (req.method === 'POST' && url.pathname.startsWith('/api/')) {
+      // Serialized: two panels saving at once must not interleave two writes on
+      // the same file — and every write goes through the same check gate.
       editing = editing.then(async () => {
         let result;
         try {
           const raw = await readBody(req);
-          result = await handleEdit(raw ? JSON.parse(raw) : null);
+          const body = raw ? JSON.parse(raw) : null;
+          if (url.pathname === '/api/edit') result = await handleEdit(body);
+          else if (url.pathname === '/api/add-op') result = await handleAddOp(body);
+          else if (url.pathname === '/api/delete-op') result = await handleDeleteOp(body);
+          else result = { status: 404, body: { ok: false, error: 'unknown endpoint: ' + url.pathname } };
         } catch (error) {
           result = { status: 400, body: { ok: false, error: error.message } };
         }

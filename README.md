@@ -45,8 +45,20 @@ modes stay read-only. Verification: `node scripts/verify-edit.mjs` runs the whol
 loop against a temp copy of a real example and asserts that exactly one line
 changed, and that a rejected edit left the file untouched.
 
-Not editable yet, on purpose: types, invariants, `pre`/`post` clauses, adding and
-removing nodes. A half-editable inspector that quietly drops a clause is worse
+Operations can also be added and removed. Adding inserts a block inside the
+service's `contract { }` — the block is found by brace matching (skipping
+strings and comments), and the indent is copied from a neighbouring operation,
+not guessed. Removing deletes exactly the lines the operation occupied plus the
+blank line next to them, so add-then-delete restores the file byte for byte.
+
+The gate is the same for all three: adding an operation, deleting one an example
+still calls, or writing a clause the compiler rejects all end the same way — the
+old bytes are back, and the diagnostic is shown in the row that caused it.
+Try `arcod check` on a deleted-but-referenced operation: `A081: example
+create_then_move: create is not an operation of TaskBoard`, file untouched.
+
+Not editable yet, on purpose: types, invariants, `pre`/`post` clauses, and
+renaming a node. A half-editable inspector that quietly drops a clause is worse
 than a viewer.
 
 ## What is on the canvas

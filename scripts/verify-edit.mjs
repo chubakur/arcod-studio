@@ -40,7 +40,11 @@ async function waitForServer(timeoutMs = 15000) {
 }
 
 async function post(body) {
-  const res = await fetch(BASE + '/api/edit', {
+  return post2('/api/edit', body);
+}
+
+async function post2(path, body) {
+  const res = await fetch(BASE + path, {
     method: 'POST',
     headers: { 'content-type': 'application/json' },
     body: JSON.stringify(body),
@@ -78,6 +82,26 @@ try {
   check('an edit the compiler rejects answers 422', broken.status === 422 && broken.body.reverted === true);
   check('the rejected edit is not on disk', !afterBroken.includes('BogusError'));
   check('the file is unchanged after a revert', afterBroken === afterInvalid);
+
+  // ---- add and remove an operation through the same gate
+  const baseline = readFileSync(specFile, 'utf8');
+  const service = graph.nodes.find((n) => n.kind === 'service');
+  const added = await post2('/api/add-op', {
+    serviceName: service.label,
+    name: 'studioProbe',
+    route: 'POST /v9/probe',
+    returns: 'string',
+  });
+  const withProbe = readFileSync(specFile, 'utf8');
+  check('a new operation is accepted', added.status === 200 && added.body.ok === true, added.body.error);
+  check('the block landed inside the contract', withProbe.includes('public op studioProbe() -> string {'));
+  check('the new block keeps the contract indent', withProbe.includes('\n    public op studioProbe'));
+
+  const removed = await post2('/api/delete-op', { nodeId: added.body.added });
+  const afterRemoval = readFileSync(specFile, 'utf8');
+  check('the operation can be removed again', removed.status === 200 && removed.body.ok === true, removed.body.error);
+  check('the block is gone', !afterRemoval.includes('studioProbe'));
+  check('add then delete restores the file byte for byte', afterRemoval === baseline);
 } catch (error) {
   check('harness', false, error.message);
 } finally {
