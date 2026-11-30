@@ -3,6 +3,7 @@
 // page. Everything here is static files — the only "server" is the visitor's
 // browser, which is the whole point of putting it on Pages.
 
+import { createHash } from 'node:crypto';
 import { cpSync, existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { dirname, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -59,7 +60,17 @@ const boot = `<script>
       window.ARCOD_SAMPLES = <SAMPLES>;
     </script>`;
 
+// A content stamp on the app script: Pages caches aggressively, and a stale
+// app.js after a deploy is indistinguishable from a broken page.
+const stamp = createHash('sha256')
+  .update(readFileSync(join(ROOT, 'web', 'app.js')))
+  .update(readFileSync(join(ROOT, 'web', 'backend.js')))
+  .digest('hex')
+  .slice(0, 8);
+
 const html = readFileSync(join(ROOT, 'web', 'index.html'), 'utf8')
+  .replace('href="web/style.css"', 'href="web/style.css?v=' + stamp + '"')
+  .replace('src="web/app.js"', 'src="web/app.js?v=' + stamp + '"')
   .replace(
     '    <script type="module" src="web/app.js"></script>',
     '    <script>window.ARCOD_STATIC = true;window.ARCOD_NAME=' +
