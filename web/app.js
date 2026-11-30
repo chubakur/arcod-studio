@@ -1,0 +1,485 @@
+// arcod studio — a read-only projection of an .arc module.
+// Nothing here writes to the spec: the canvas is rebuilt from the compiler's AST
+// on every run, so the text stays the only source of truth.
+
+import { renderSvg, colorFor, edgeColor, kindLabel } from '/src/svg.mjs';
+
+const state = {
+  data: null,
+  graph: null,
+  layout: null,
+  view: { x: 0, y: 0, k: 1 },
+  selected: null,
+  query: '',
+  showTypes: false,
+  svg: null,
+  nodeEls: new Map(),
+  drag: null,
+};
+
+const $ = (sel) => document.querySelector(sel);
+
+init();
+
+async function init() {
+  try {
+    const res = await fetch('/graph.json', { cache: 'no-store' });
+    if (!res.ok) throw new Error('HTTP ' + res.status);
+    state.data = await res.json();
+  } catch (error) {
+    banner('Cannot load /graph.json — start the viewer with "arcod-graph <spec> --serve". (' + error.message + ')');
+    return;
+  }
+
+  const data = state.data;
+  $('#module').textContent = data.module.name + (data.module.version ? ' ' + data.module.version : '');
+  $('#spec').textContent = shortPath(data.spec) + (data.module.meta?.owner ? ' · ' + data.module.meta.owner : '');
+  $('#counts').innerHTML =
+    '<span><b>' + data.nodes.length + '</b> nodes</span>' +
+    '<span><b>' + data.edges.length + '</b> edges</span>' +
+    '<span><b>' + data.groups.length + '</b> groups</span>';
+
+  state.graph = {
+    module: data.module,
+    nodes: data.nodes,
+    edges: data.edges,
+    groups: data.groups,
+    diagnostics: data.diagnostics,
+  };
+  state.layout = mergeLayout(data);
+
+  $('#stage').classList.toggle('hide-types', !state.showTypes);
+  $('#types').classList.toggle('on', state.showTypes);
+  legend();
+  paint();
+  wire();
+  fit();
+
+  if (data.diagnostics.length > 0) {
+    const first = data.diagnostics[0];
+    banner(data.diagnostics.length + ' diagnostic' + (data.diagnostics.length === 1 ? '' : 's') + ' — ' + first.code + ': ' + first.message);
+  }
+
+  const hash = new URLSearchParams(location.hash.slice(1));
+  const node = hash.get('n');
+  if (node && state.nodeEls.has(node)) select(node);
+}
+
+function mergeLayout(data) {
+  const byId = new Map(data.nodes.map((n) => [n.id, n]));
+  const nodes = data.layout.nodes
+    .map((p) => {
+      const node = byId.get(p.id);
+      return node ? { ...node, ...p } : null;
+    })
+    .filter(Boolean);
+  return {
+    nodes,
+    edges: data.edges,
+    groups: data.layout.groups,
+    width: data.layout.width,
+    height: data.layout.height,
+  };
+}
+
+function paint() {
+  const stage = $('#stage');
+  stage.querySelectorAll('svg').forEach((el) => el.remove());
+  stage.insertAdjacentHTML('beforeend', renderSvg(state.graph, state.layout));
+  state.svg = stage.querySelector('svg');
+  state.nodeEls = new Map();
+  state.svg.querySelectorAll('[data-node]').forEach((g) => state.nodeEls.set(g.getAttribute('data-node'), g));
+  state.svg.querySelectorAll('.edge').forEach((g) => {
+    const path = g.querySelector('path');
+    g.dataset.from = null;
+    if (path) path.style.pointerEvents = 'stroke';
+  });
+  applyView();
+  applyFilter();
+  if (state.selected && state.nodeEls.has(state.selected)) state.nodeEls.get(state.selected).classList.add('selected');
+  else if (state.selected) state.selected = null;
+}
+
+// ------------------------------------------------------------------ viewport
+function applyView() {
+  if (!state.svg) return;
+  const { x, y, k } = state.view;
+  state.svg.style.transform = 'translate(' + x + 'px,' + y + 'px) scale(' + k + ')';
+}
+
+function fit() {
+  const stage = $('#stage');
+  const rect = stage.getBoundingClientRect();
+  const { width, height } = state.layout;
+  if (!width || !height) return;
+  const k = Math.min((rect.width - 64) / width, (rect.height - 64) / height, 1.15);
+  state.view = { k, x: (rect.width - width * k) / 2, y: (rect.height - height * k) / 2 };
+  applyView();
+}
+
+function zoomAt(clientX, clientY, factor) {
+  const rect = $('#stage').getBoundingClientRect();
+  const px = clientX - rect.left;
+  const py = clientY - rect.top;
+  const from = state.view.k;
+  const to = Math.max(0.15, Math.min(3, from * factor));
+  const ratio = to / from;
+  state.view = {
+    k: to,
+    x: px - (px - state.view.x) * ratio,
+    y: py - (py - state.view.y) * ratio,
+  };
+  applyView();
+}
+
+function fitNodes(ids) {
+  const nodes = state.layout.nodes.filter((n) => ids.has(n.id));
+  if (nodes.length === 0) return;
+  const stage = $('#stage');
+  const rect = stage.getBoundingClientRect();
+  const minX = Math.min(...nodes.map((n) => n.x));
+  const minY = Math.min(...nodes.map((n) => n.y));
+  const maxX = Math.max(...nodes.map((n) => n.x + n.w));
+  const maxY = Math.max(...nodes.map((n) => n.y + n.h));
+  const w = Math.max(80, maxX - minX);
+  const h = Math.max(60, maxY - minY);
+  const k = Math.min((rect.width - 120) / w, (rect.height - 120) / h, 1.3);
+  state.view = {
+    k,
+    x: (rect.width - w * k) / 2 - minX * k,
+    y: (rect.height - h * k) / 2 - minY * k,
+  };
+  applyView();
+}
+
+// ------------------------------------------------------------------- controls
+function wire() {
+  const stage = $('#stage');
+
+  stage.addEventListener('wheel', (event) => {
+    event.preventDefault();
+    zoomAt(event.clientX, event.clientY, Math.exp(-event.deltaY * 0.0015));
+  }, { passive: false });
+
+  stage.addEventListener('pointerdown', (event) => {
+    if (event.button !== 0) return;
+    stage.setPointerCapture(event.pointerId);
+    state.drag = { id: event.pointerId, x: event.clientX, y: event.clientY, ox: state.view.x, oy: state.view.y, moved: false };
+    stage.classList.add('dragging');
+  });
+
+  stage.addEventListener('pointermove', (event) => {
+    const drag = state.drag;
+    if (!drag || drag.id !== event.pointerId) return;
+    const dx = event.clientX - drag.x;
+    const dy = event.clientY - drag.y;
+    if (Math.abs(dx) + Math.abs(dy) > 3) drag.moved = true;
+    state.view.x = drag.ox + dx;
+    state.view.y = drag.oy + dy;
+    applyView();
+  });
+
+  stage.addEventListener('pointerup', (event) => {
+    const drag = state.drag;
+    stage.classList.remove('dragging');
+    state.drag = null;
+    if (!drag || drag.moved) return;
+    const node = event.target.closest ? event.target.closest('[data-node]') : null;
+    if (node) select(node.getAttribute('data-node'));
+    else clearSelection();
+  });
+
+  $('#fit').addEventListener('click', fit);
+  $('#zoom-in').addEventListener('click', () => zoomAt(window.innerWidth / 2, window.innerHeight / 2, 1.25));
+  $('#zoom-out').addEventListener('click', () => zoomAt(window.innerWidth / 2, window.innerHeight / 2, 0.8));
+  $('#types').addEventListener('click', () => {
+    state.showTypes = !state.showTypes;
+    stage.classList.toggle('hide-types', !state.showTypes);
+    $('#types').classList.toggle('on', state.showTypes);
+  });
+
+  const q = $('#q');
+  q.addEventListener('input', () => {
+    state.query = q.value.trim().toLowerCase();
+    applyFilter();
+  });
+  q.addEventListener('keydown', (event) => {
+    if (event.key === 'Enter') {
+      const ids = matchIds();
+      if (ids.size > 0) fitNodes(ids);
+    }
+    if (event.key === 'Escape') q.value = '';
+  });
+
+  window.addEventListener('keydown', (event) => {
+    if (event.target.tagName === 'INPUT') return;
+    if (event.key === 'f') fit();
+    if (event.key === '/') { event.preventDefault(); $('#q').focus(); }
+    if (event.key === 'Escape') clearSelection();
+  });
+
+  window.addEventListener('hashchange', () => {
+    const node = new URLSearchParams(location.hash.slice(1)).get('n');
+    if (node) select(node, { scroll: false });
+  });
+}
+
+function matchIds() {
+  const q = state.query;
+  const ids = new Set();
+  if (!q) return ids;
+  for (const node of state.graph.nodes) {
+    const hay = [node.id, node.label, node.sub, node.kind].join(' ').toLowerCase();
+    if (hay.includes(q)) ids.add(node.id);
+  }
+  return ids;
+}
+
+function applyFilter() {
+  const ids = matchIds();
+  const active = state.query !== '' && ids.size > 0;
+  for (const [id, el] of state.nodeEls) {
+    const hit = !active || ids.has(id);
+    el.classList.toggle('dim', !hit);
+    el.classList.toggle('hit', active && hit && ids.size <= 3);
+  }
+  state.svg.querySelectorAll('.edge').forEach((g) => {
+    const path = g.querySelector('path');
+    if (!path) return;
+    const d = path.getAttribute('d') || '';
+    void d;
+    g.classList.toggle('dim', active && !edgeMatches(g, ids));
+  });
+}
+
+function edgeMatches(groupEl, ids) {
+  // Edge groups carry no ids in the markup; match by geometry: an edge is a hit
+  // when a matched node's box is near one of its ends. Cheap and good enough
+  // for a filter highlight.
+  const path = groupEl.querySelector('path');
+  if (!path) return false;
+  const m = (path.getAttribute('d') || '').match(/^M ([\d.]+) ([\d.]+)/);
+  if (!m) return false;
+  const x = Number(m[1]);
+  const y = Number(m[2]);
+  for (const id of ids) {
+    const node = state.layout.nodes.find((n) => n.id === id);
+    if (!node) continue;
+    if (Math.abs(node.x + node.w - x) < 2 && Math.abs(node.y + node.h / 2 - y) < 2) return true;
+    if (Math.abs(node.x - x) < 2 && Math.abs(node.y + node.h / 2 - y) < 2) return true;
+  }
+  return false;
+}
+
+function legend() {
+  const kinds = [...new Set(state.graph.nodes.map((n) => n.kind))];
+  const order = ['service', 'op', 'job', 'saga', 'workflow', 'step', 'capability', 'provider', 'ui', 'type'];
+  kinds.sort((a, b) => order.indexOf(a) - order.indexOf(b));
+  const box = $('#legend');
+  box.innerHTML = kinds
+    .map((kind) => {
+      const color = colorFor({ kind });
+      return '<span class="item"><span class="dot" style="background:' + color + '"></span>' + kindLabel(kind) + '</span>';
+    })
+    .join('');
+}
+
+// ------------------------------------------------------------------ selection
+function select(id, opts = {}) {
+  const node = state.graph.nodes.find((n) => n.id === id);
+  if (!node) return;
+  state.selected = id;
+  for (const [nodeId, el] of state.nodeEls) el.classList.toggle('selected', nodeId === id);
+  if (opts.scroll !== false) {
+    const p = state.layout.nodes.find((n) => n.id === id);
+    if (p) {
+      const stage = $('#stage');
+      const rect = stage.getBoundingClientRect();
+      const cx = (p.x + p.w / 2) * state.view.k + state.view.x;
+      const cy = (p.y + p.h / 2) * state.view.k + state.view.y;
+      if (cx < 60 || cy < 60 || cx > rect.width - 60 || cy > rect.height - 60) {
+        state.view.x += rect.width / 2 - cx;
+        state.view.y += rect.height / 2 - cy;
+        applyView();
+      }
+    }
+  }
+  if (opts.hash !== false) {
+    history.replaceState(null, '', '#' + new URLSearchParams({ n: id }).toString());
+  }
+  renderAside(node);
+}
+
+function clearSelection() {
+  state.selected = null;
+  for (const el of state.nodeEls.values()) el.classList.remove('selected');
+  history.replaceState(null, '', location.pathname + location.search);
+  $('#aside').innerHTML =
+    '<p class="empty">Pick a node. The canvas is a projection of the <code>.arc</code> file — it never becomes the source of truth.</p>';
+}
+
+// ------------------------------------------------------------------- inspector
+function renderAside(node) {
+  const aside = $('#aside');
+  aside.innerHTML = '';
+
+  const kind = document.createElement('div');
+  kind.className = 'kind';
+  kind.innerHTML = '<span class="dot" style="background:' + colorFor(node) + '"></span>' + kindLabel(node.kind);
+  aside.appendChild(kind);
+
+  const title = document.createElement('h2');
+  title.textContent = node.label;
+  aside.appendChild(title);
+
+  const where = document.createElement('div');
+  where.className = 'where';
+  where.textContent = shortPath(node.file) + (node.loc ? ':' + node.loc.line + '–' + node.loc.endLine : '');
+  aside.appendChild(where);
+
+  if (node.diagnostics && node.diagnostics.length > 0) {
+    for (const diag of node.diagnostics) {
+      const box = document.createElement('div');
+      box.className = 'diag';
+      box.innerHTML = '<b>' + escape(diag.code) + '</b> ' + escape(diag.message);
+      aside.appendChild(box);
+    }
+  }
+
+  const details = node.details || {};
+  const rows = [];
+  if (details.public !== undefined) rows.push(['visibility', details.public ? 'public' : 'internal']);
+  if (details.auth) rows.push(['auth', 'required']);
+  if (details.route) rows.push(['route', details.route]);
+  if (details.returns) rows.push(['returns', details.returns]);
+  if (details.call) rows.push(['calls', details.call]);
+  if (details.needs && details.needs.length) rows.push(['needs', details.needs.join(', ')]);
+  if (details.onFail) rows.push(['on fail', details.onFail]);
+  if (details.trigger) rows.push(['trigger', details.trigger]);
+  if (details.overlap) rows.push(['overlap', details.overlap]);
+  if (details.catchup) rows.push(['catchup', details.catchup]);
+  if (details.retry != null) rows.push(['retry', String(details.retry)]);
+  if (details.timeout) rows.push(['timeout', details.timeout]);
+  if (details.impl) rows.push(['impl', details.impl]);
+  if (details.external) rows.push(['mode', 'external']);
+  if (details.language) rows.push(['language', details.language]);
+  if (details.theme) rows.push(['theme', details.theme]);
+  if (details.render) rows.push(['render', details.render]);
+  if (details.slides) rows.push(['slides', String(details.slides)]);
+  if (details.env) rows.push(['environment', details.env]);
+  if (details.alias) rows.push(['bind alias', details.alias]);
+
+  if (rows.length > 0) {
+    aside.appendChild(section('contract', rows.map(([k, v]) => row(k, v))));
+  }
+
+  const listRows = [];
+  if (details.params && details.params.length) listRows.push(['params', chips(details.params)]);
+  if (details.uses && details.uses.length) listRows.push(['uses', chips(details.uses)]);
+  if (details.effects && details.effects.length) listRows.push(['effects', chips(details.effects)]);
+  if (details.errors && details.errors.length) listRows.push(['errors', chips(details.errors)]);
+  if (details.roles && details.roles.length) listRows.push(['roles', chips(details.roles)]);
+  if (details.rules && details.rules.length) listRows.push(['rules', chips(details.rules)]);
+  if (details.guarantees && details.guarantees.length) listRows.push(['guarantees', chips(details.guarantees)]);
+  if (details.contract && details.contract.length) listRows.push(['clauses', chips(details.contract)]);
+  if (listRows.length > 0) {
+    aside.appendChild(section('model', listRows.map(([k, v]) => rowHtml(k, v))));
+  }
+
+  const out = state.graph.edges.filter((e) => e.from === node.id);
+  const inc = state.graph.edges.filter((e) => e.to === node.id);
+  if (out.length > 0) aside.appendChild(links('outgoing', out, 'to'));
+  if (inc.length > 0) aside.appendChild(links('incoming', inc, 'from'));
+
+  const source = sourceExcerpt(node);
+  if (source) aside.appendChild(section('source', [source]));
+
+  function links(heading, edges, side) {
+    const box = document.createElement('section');
+    const h = document.createElement('h3');
+    h.textContent = heading + ' · ' + edges.length;
+    box.appendChild(h);
+    for (const edge of edges) {
+      const target = state.graph.nodes.find((n) => n.id === edge[side]);
+      const button = document.createElement('button');
+      button.className = 'link';
+      button.innerHTML =
+        '<span class="dot" style="background:' + edgeColor(edge.kind) + '"></span>' +
+        '<span>' + escape(target ? target.label : edge[side]) + '</span>' +
+        '<span class="tag">' + escape(edge.kind + (edge.label ? ' · ' + edge.label : '')) + '</span>';
+      button.addEventListener('click', () => select(edge[side]));
+      box.appendChild(button);
+    }
+    return box;
+  }
+}
+
+function section(heading, nodes) {
+  const box = document.createElement('section');
+  const h = document.createElement('h3');
+  h.textContent = heading;
+  box.appendChild(h);
+  for (const n of nodes) box.appendChild(n);
+  return box;
+}
+
+function row(key, value) {
+  const div = document.createElement('div');
+  div.className = 'row';
+  div.innerHTML = '<span class="k">' + escape(key) + '</span><span class="v">' + escape(value) + '</span>';
+  return div;
+}
+
+function rowHtml(key, html) {
+  const div = document.createElement('div');
+  div.className = 'row';
+  div.innerHTML = '<span class="k">' + escape(key) + '</span><span class="v">' + html + '</span>';
+  return div;
+}
+
+function chips(values) {
+  return values.map((v) => '<span class="chip">' + escape(v) + '</span>').join('');
+}
+
+function sourceExcerpt(node) {
+  const file = state.data.files.find((f) => sameFile(f.path, node.file)) || state.data.files[0];
+  if (!file || !file.text || !node.loc) return null;
+  const lines = file.text.split('\n');
+  const from = Math.max(1, node.loc.line - 4);
+  const to = Math.min(lines.length, (node.loc.endLine || node.loc.line) + 3);
+  const html = [];
+  for (let i = from; i <= to; i += 1) {
+    const inNode = i >= node.loc.line && i <= (node.loc.endLine || node.loc.line);
+    const text = escape(lines[i - 1]);
+    html.push(
+      (inNode ? '<span class="hl">' : '<span>') +
+        '<span class="ln">' + i + '</span>' + text + '</span>',
+    );
+  }
+  const pre = document.createElement('pre');
+  pre.className = 'source';
+  pre.innerHTML = html.join('');
+  return pre;
+}
+
+// --------------------------------------------------------------------- helpers
+function banner(text) {
+  const el = $('#banner');
+  el.textContent = text;
+  el.classList.add('show');
+}
+
+function shortPath(file) {
+  if (!file) return '';
+  const parts = String(file).split('/');
+  return parts.slice(-2).join('/');
+}
+
+function sameFile(a, b) {
+  if (!a || !b) return false;
+  return a === b || a.endsWith(b) || b.endsWith(a);
+}
+
+function escape(text) {
+  return String(text == null ? '' : text).replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
+}

@@ -1,0 +1,18 @@
+{
+  "name": "arcod-studio",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "description": "A visual, read-only projection of an .arc module",
+  "bin": {
+    "arcod-graph": "./bin/arcod-graph.mjs"
+  },
+  "scripts": {
+    "test": "node --test test/*.test.mjs",
+    "verify": "node scripts/verify-samples.mjs"
+  },
+  "engines": {
+    "node": ">=22"
+  },
+  "license": "Apache-2.0"
+}

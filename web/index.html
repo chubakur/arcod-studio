@@ -1,0 +1,41 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <title>arcod studio</title>
+    <link rel="stylesheet" href="/web/style.css" />
+  </head>
+  <body>
+    <header>
+      <div class="title">
+        <strong id="module">arcod</strong>
+        <span id="spec"></span>
+      </div>
+      <div class="counts" id="counts"></div>
+      <div class="search">
+        <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="#8b93a7" stroke-width="2">
+          <circle cx="11" cy="11" r="7" /><path d="m20 20-3.5-3.5" />
+        </svg>
+        <input id="q" placeholder="filter nodes — / to focus" spellcheck="false" />
+      </div>
+      <div class="actions">
+        <button id="fit" title="fit to screen (f)">Fit</button>
+        <button id="zoom-out" title="zoom out">−</button>
+        <button id="zoom-in" title="zoom in">+</button>
+        <button id="types" class="on" title="show type nodes">Types</button>
+      </div>
+    </header>
+
+    <div id="stage">
+      <div id="legend"></div>
+      <div id="banner"></div>
+    </div>
+
+    <aside id="aside">
+      <p class="empty">Pick a node. The canvas is a projection of the <code>.arc</code> file — it never becomes the source of truth.</p>
+    </aside>
+
+    <script type="module" src="/web/app.js"></script>
+  </body>
+</html>

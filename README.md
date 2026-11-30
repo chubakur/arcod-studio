@@ -1,0 +1,88 @@
+# arcod studio
+
+A canvas for [arcod](https://github.com/chubakur/arcod) specs. Open an `.arc`
+module and see the services, operations, jobs, sagas, workflows, capabilities,
+providers and their edges — with the source of every node one click away.
+
+**The text stays the source of truth.** This tool never owns a document model:
+it runs `arcod ast`, projects the AST into nodes and edges, and lays it out.
+Edit the spec in VS Code, rerun, and the canvas is correct again. That is the
+whole point — a viewer on top of a compiler, not a compiler on top of a viewer.
+
+## Run
+
+```bash
+node bin/arcod-graph.mjs ../arcod/examples/quiz --serve
+# -> http://127.0.0.1:8177/
+```
+
+The compiler is found at `../arcod/bin/arcod.mjs`, through `ARCOD_BIN`, or on
+`PATH`. Other outputs:
+
+```bash
+node bin/arcod-graph.mjs ../arcod/examples/nightly --svg nightly.svg   # static picture
+node bin/arcod-graph.mjs ../arcod/examples/nightly --out graph.json    # data for another tool
+```
+
+In the viewer: drag to pan, wheel to zoom, `f` to fit, `/` to filter, `Esc` to
+clear. Selecting a node shows its clauses, its edges and the `.arc` fragment it
+came from. `Types` toggles the type rail.
+
+## What is on the canvas
+
+| Node           | Comes from                                      |
+| -------------- | ----------------------------------------------- |
+| service        | `service X : http { ... }`                     |
+| op             | `op` in the contract                           |
+| job            | `job` in the contract                          |
+| saga, step     | `saga` block, its steps and compensations       |
+| workflow, step | `workflow` block and its `needs` graph      |
+| capability     | `uses alias: kv` inside a service              |
+| provider       | `bind alias -> redis(...)` in an environment   |
+| ui             | `ui` block and the ops it uses                 |
+| type           | declared types referenced by op params/results  |
+
+Edges are `uses`, `bind`, `effect`, `runs`, `seq`, `calls`, `compensate`,
+`needs`, `ui-uses` and `type` (dotted). Back edges — a compensation, a step
+calling an earlier op — are routed under the boxes on purpose: in arcod an edge
+is a dependency, not a data flow, so a backwards arrow must look backwards.
+
+## Layout: swimlanes, not a force graph
+
+Lanes are services and workflows, columns are kinds:
+
+```
+ui | service | ops/jobs | saga | steps || capabilities | infrastructure | types
+```
+
+Left to right is the deploy direction: a service owns its operations, an
+operation reaches a capability, a capability is bound to a provider. Ranking by
+kind instead of dependency distance is what makes a cycle harmless — a
+compensation edge points left because it is supposed to.
+
+A lane column longer than eight nodes wraps into sub-columns (fourteen
+operations should make a wide lane, not a two-metre one). Rail nodes are ordered
+by the average position of the lanes they serve, so a capability used at the top
+does not send an edge across the whole picture.
+
+## What the canvas deliberately does not do
+
+Types, enums, invariants, `pre`/`post` clauses and `atomic` blocks live in the
+inspector, not on the canvas. They are the part of a spec that does not survive
+being drawn as a picture, and pretending otherwise produces a pretty graph that
+fails `arcod check`.
+
+## Checks
+
+```bash
+node --test test/*.test.mjs      # projection, diagnostics, layout
+node scripts/verify-samples.mjs  # every arcod demo + every arcod-samples spec
+```
+
+## Next
+
+- Edit nodes on the canvas and write the change back through `fmt` into the
+  `Loc`-anchored AST, with `arcod check` diagnostics on the node that caused them.
+- An inspector for types/rules that round-trips too.
+- Watch mode: rerun on file change over the same server.
+- A sample picker: one server, a drop-down over `arcod-samples`.

@@ -1,0 +1,170 @@
+// One renderer for two consumers: the browser injects this string, and the CLI
+// writes it to a .svg for a README or a review comment. Same layout, same pixels.
+
+const KIND_COLOR = {
+  service: '#7c9cff',
+  op: '#63d2a0',
+  job: '#f0b354',
+  saga: '#c58bff',
+  workflow: '#ff8ab3',
+  step: '#9aa4b2',
+  capability: '#4fd1e0',
+  provider: '#a3e635',
+  external: '#8b93a7',
+  ui: '#ffb02e',
+  type: '#6b7280',
+};
+
+const EDGE_COLOR = {
+  uses: '#4fd1e0',
+  bind: '#a3e635',
+  effect: '#7c9cff',
+  runs: '#c58bff',
+  seq: '#5b6272',
+  calls: '#63d2a0',
+  compensate: '#ff8ab3',
+  needs: '#9aa4b2',
+  'ui-uses': '#ffb02e',
+  type: '#6b7280',
+};
+
+const KIND_LABEL = {
+  service: 'service',
+  op: 'operation',
+  job: 'job',
+  saga: 'saga',
+  workflow: 'workflow',
+  step: 'step',
+  capability: 'capability',
+  provider: 'provider',
+  external: 'external',
+  ui: 'ui',
+  type: 'type',
+};
+
+export function colorFor(node) {
+  return KIND_COLOR[node.kind] ?? '#8b93a7';
+}
+
+export function edgeColor(kind) {
+  return EDGE_COLOR[kind] ?? '#5b6272';
+}
+
+export function kindLabel(kind) {
+  return KIND_LABEL[kind] ?? kind;
+}
+
+export function renderSvg(graph, layout, options = {}) {
+  const { width, height } = layout;
+  const parts = [];
+  parts.push(
+    `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 ${width} ${height}" width="${width}" height="${height}" class="arcod-graph" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Inter, sans-serif">`,
+  );
+  parts.push('<defs>');
+  for (const [kind, color] of Object.entries(EDGE_COLOR)) {
+    parts.push(
+      `<marker id="arrow-${kind}" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M 0 1 L 9 5 L 0 9 z" fill="${color}"/></marker>`,
+    );
+  }
+  parts.push('</defs>');
+  parts.push(`<rect x="0" y="0" width="${width}" height="${height}" fill="${options.background ?? 'transparent'}"/>`);
+
+  parts.push('<g class="groups">');
+  for (const group of layout.groups ?? []) {
+    const color = group.kind === 'workflow' ? '#ff8ab3' : '#7c9cff';
+    parts.push(
+      `<g class="group" data-group="${esc(group.id)}"><rect x="${group.x}" y="${group.y}" width="${group.w}" height="${group.h}" rx="14" fill="${color}0d" stroke="${color}55" stroke-width="1.2"/><text x="${group.x + 14}" y="${group.y + 16}" fill="${color}cc" font-size="10" letter-spacing="1.4" font-weight="600">${esc(group.name.toUpperCase())}</text></g>`,
+    );
+  }
+  parts.push('</g>');
+
+  parts.push('<g class="headers">');
+  for (const header of layout.headers ?? []) {
+    parts.push(
+      `<text x="${header.x + 2}" y="${header.y}" fill="#5b6272" font-size="9.5" letter-spacing="1.3" font-weight="600">${esc(header.label.toUpperCase())}</text>`,
+    );
+  }
+  parts.push('</g>');
+
+  parts.push('<g class="edges">');
+  for (const edge of layout.edges) {
+    const path = edgePath(edge, layout);
+    if (!path) continue;
+    const color = edgeColor(edge.kind);
+    const dash = edge.kind === 'compensate' ? ' stroke-dasharray="6 4"' : edge.kind === 'effect' ? ' stroke-dasharray="2 4"' : edge.kind === 'type' ? ' stroke-dasharray="1 5"' : '';
+    parts.push(
+      `<g class="edge kind-${edge.kind}"><path d="${path}" fill="none" stroke="${color}" stroke-width="${edge.kind === 'type' ? 1 : 1.5}" stroke-opacity="0.75"${dash} marker-end="url(#arrow-${EDGE_COLOR[edge.kind] ? edge.kind : 'uses'})"><title>${esc(edge.kind + (edge.label ? ' · ' + edge.label : ''))}</title></path>${edgeLabel(edge, layout, color)}</g>`,
+    );
+  }
+  parts.push('</g>');
+
+  parts.push('<g class="nodes">');
+  for (const node of layout.nodes) {
+    parts.push(nodeSvg(node));
+  }
+  parts.push('</g>');
+  parts.push('</svg>');
+  return parts.join('');
+}
+
+function nodeSvg(node) {
+  const color = colorFor(node);
+  const badge = node.diagnostics?.length
+    ? `<circle cx="${node.w - 12}" cy="12" r="7" fill="#ff5f5f"/><text x="${node.w - 12}" y="15.5" text-anchor="middle" font-size="9" font-weight="700" fill="#0b0d13">${node.diagnostics.length}</text>`
+    : '';
+  const sub = node.sub ? truncate(node.sub, 28) : '';
+  return [
+    `<g class="node kind-${node.kind}" data-node="${esc(node.id)}" transform="translate(${node.x},${node.y})">`,
+    `<title>${esc(kindLabel(node.kind) + ' · ' + node.label + (node.sub ? ' · ' + node.sub : ''))}</title>`,
+    `<rect width="${node.w}" height="${node.h}" rx="10" fill="#171a23" stroke="${color}88" stroke-width="1.3"/>`,
+    `<rect width="4" height="${node.h}" rx="2" fill="${color}"/>`,
+    `<text x="16" y="26" fill="#e8ebf2" font-size="13" font-weight="600">${esc(truncate(node.label, 24))}</text>`,
+    `<text x="16" y="45" fill="#8b93a7" font-size="10.5">${esc(sub)}</text>`,
+    badge,
+    '</g>',
+  ].join('');
+}
+
+function edgeLabel(edge, layout, color) {
+  if (!['uses', 'bind'].includes(edge.kind) || !edge.label) return '';
+  const s = layout.nodes.find((n) => n.id === edge.from);
+  const t = layout.nodes.find((n) => n.id === edge.to);
+  if (!s || !t) return '';
+  const x = (s.x + s.w + t.x) / 2;
+  const y = (s.y + s.h / 2 + t.y + t.h / 2) / 2;
+  return `<text x="${x}" y="${y - 4}" text-anchor="middle" font-size="9" fill="${color}" fill-opacity="0.9" paint-order="stroke" stroke="#0f1117" stroke-width="3">${esc(truncate(edge.label, 14))}</text>`;
+}
+
+export function edgePath(edge, layout) {
+  const s = layout.nodes.find((n) => n.id === edge.from);
+  const t = layout.nodes.find((n) => n.id === edge.to);
+  if (!s || !t) return null;
+  const sy = s.y + s.h / 2;
+  const ty = t.y + t.h / 2;
+  if (t.x >= s.x + s.w) {
+    const sx = s.x + s.w;
+    const tx = t.x;
+    const dx = Math.max(36, (tx - sx) * 0.45);
+    return `M ${r(sx)} ${r(sy)} C ${r(sx + dx)} ${r(sy)}, ${r(tx - dx)} ${r(ty)}, ${r(tx)} ${r(ty)}`;
+  }
+  // Back edge (a compensation, a step calling an earlier op): leave to the
+  // right, dip under both boxes and come back in from the left, so it cannot be
+  // mistaken for a forward dependency.
+  const sx = s.x + s.w;
+  const tx = t.x + t.w;
+  const under = Math.max(s.y + s.h, t.y + t.h) + 26;
+  return `M ${r(sx)} ${r(sy)} C ${r(sx + 34)} ${r(sy)}, ${r(sx + 34)} ${r(under)}, ${r(sx + 68)} ${r(under)} L ${r(tx - 68)} ${r(under)} C ${r(tx - 34)} ${r(under)}, ${r(tx - 34)} ${r(ty)}, ${r(tx)} ${r(ty)}`;
+}
+
+function r(n) {
+  return Math.round(n * 10) / 10;
+}
+
+function truncate(text, max) {
+  const value = String(text ?? '').replace(/\s+/g, ' ').trim();
+  return value.length > max ? value.slice(0, max - 1) + '…' : value;
+}
+
+export function esc(text) {
+  return String(text ?? '').replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
+}

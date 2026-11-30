@@ -1,0 +1,5 @@
+node_modules/
+*.tgz
+graph.json
+*.svg
+.DS_Store
