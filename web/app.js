@@ -422,10 +422,10 @@ function renderAside(node) {
   }
 
   const details = node.details || {};
+  const editableNode = node.kind === 'op' || node.kind === 'job';
   const rows = [];
   if (details.public !== undefined) rows.push(['visibility', details.public ? 'public' : 'internal']);
   if (details.auth) rows.push(['auth', 'required']);
-  if (details.route) rows.push(['route', details.route]);
   if (details.returns) rows.push(['returns', details.returns]);
   if (details.call) rows.push(['calls', details.call]);
   if (details.needs && details.needs.length) rows.push(['needs', details.needs.join(', ')]);
@@ -451,14 +451,28 @@ function renderAside(node) {
   const listRows = [];
   if (details.params && details.params.length) listRows.push(['params', chips(details.params)]);
   if (details.uses && details.uses.length) listRows.push(['uses', chips(details.uses)]);
-  if (details.effects && details.effects.length) listRows.push(['effects', chips(details.effects)]);
-  if (details.errors && details.errors.length) listRows.push(['errors', chips(details.errors)]);
+  if (!editableNode && details.effects && details.effects.length) listRows.push(['effects', chips(details.effects)]);
+  if (!editableNode && details.errors && details.errors.length) listRows.push(['errors', chips(details.errors)]);
   if (details.roles && details.roles.length) listRows.push(['roles', chips(details.roles)]);
   if (details.rules && details.rules.length) listRows.push(['rules', chips(details.rules)]);
   if (details.guarantees && details.guarantees.length) listRows.push(['guarantees', chips(details.guarantees)]);
   if (details.contract && details.contract.length) listRows.push(['clauses', chips(details.contract)]);
   if (listRows.length > 0) {
     aside.appendChild(section('model', listRows.map(([k, v]) => rowHtml(k, v))));
+  }
+
+  // Only the clauses this tool can splice exactly are exposed for editing.
+  // Everything else stays read-only on purpose: a half-editable inspector that
+  // silently drops a clause would be worse than a viewer.
+  if (editableNode) {
+    const fields = ['route', 'errors', 'effects'].filter((field) =>
+      field === 'route'
+        ? Boolean(details.route)
+        : Array.isArray(details[field]) && details[field].length > 0,
+    );
+    if (fields.length > 0) {
+      aside.appendChild(section('edit · checked by arcod', fields.map((field) => editRow(node, field))));
+    }
   }
 
   const out = state.graph.edges.filter((e) => e.from === node.id);
@@ -487,6 +501,111 @@ function renderAside(node) {
     }
     return box;
   }
+}
+
+function editRow(node, field) {
+  const details = node.details || {};
+  const original = field === 'route' ? String(details.route ?? '') : (details[field] ?? []).join(', ');
+
+  const wrap = document.createElement('div');
+  wrap.className = 'edit-wrap';
+  wrap.dataset.field = field;
+
+  const row = document.createElement('div');
+  row.className = 'row edit';
+  const key = document.createElement('span');
+  key.className = 'k';
+  key.textContent = field;
+
+  const value = document.createElement('span');
+  value.className = 'v';
+  const input = document.createElement('input');
+  input.value = original;
+  input.spellcheck = false;
+  input.setAttribute('aria-label', field);
+  const save = document.createElement('button');
+  save.className = 'save';
+  save.type = 'button';
+  save.textContent = 'save';
+  save.disabled = true;
+  value.appendChild(input);
+  value.appendChild(save);
+
+  row.appendChild(key);
+  row.appendChild(value);
+
+  const note = document.createElement('div');
+  note.className = 'note';
+
+  const reset = () => {
+    input.value = original;
+    save.disabled = true;
+    note.textContent = '';
+    note.className = 'note';
+  };
+
+  input.addEventListener('input', () => {
+    save.disabled = input.value.trim() === original.trim();
+    if (!save.disabled) {
+      note.textContent = '';
+      note.className = 'note';
+    }
+  });
+
+  input.addEventListener('keydown', (event) => {
+    if (event.key === 'Enter' && !save.disabled) {
+      event.preventDefault();
+      commit();
+    } else if (event.key === 'Escape') {
+      reset();
+    }
+  });
+
+  save.addEventListener('click', commit);
+
+  async function commit() {
+    if (save.disabled) return;
+    save.disabled = true;
+    input.disabled = true;
+    note.textContent = 'arcod check…';
+    note.className = 'note pending';
+    try {
+      const res = await fetch('/api/edit', {
+        method: 'POST',
+        headers: { 'content-type': 'application/json' },
+        body: JSON.stringify({
+          nodeId: node.id,
+          field,
+          value: input.value.trim(),
+          env: state.data.env,
+        }),
+      });
+      const body = await res.json();
+      if (!body.ok) {
+        input.disabled = false;
+        save.disabled = false;
+        note.textContent = body.error || 'edit rejected';
+        note.className = 'note bad';
+        return;
+      }
+      applyPayload(body.payload);
+      select(node.id, { scroll: false });
+      const fresh = document.querySelector('.edit-wrap[data-field="' + field + '"] .note');
+      if (fresh) {
+        fresh.textContent = body.changed ? 'saved · check clean' : 'unchanged';
+        fresh.className = 'note good';
+      }
+    } catch (error) {
+      input.disabled = false;
+      save.disabled = false;
+      note.textContent = 'cannot reach the server: ' + error.message;
+      note.className = 'note bad';
+    }
+  }
+
+  wrap.appendChild(row);
+  wrap.appendChild(note);
+  return wrap;
 }
 
 function section(heading, nodes) {

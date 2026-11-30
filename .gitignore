@@ -3,3 +3,4 @@ node_modules/
 graph.json
 *.svg
 .DS_Store
+.sandbox/

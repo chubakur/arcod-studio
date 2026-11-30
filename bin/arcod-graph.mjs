@@ -5,12 +5,13 @@
 
 import { spawnSync } from 'node:child_process';
 import { createServer } from 'node:http';
-import { existsSync, readFileSync, writeFileSync, statSync } from 'node:fs';
+import { existsSync, readFileSync, writeFileSync, renameSync, statSync } from 'node:fs';
 import { dirname, extname, isAbsolute, join, resolve, sep } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { buildGraph } from '../src/graph.mjs';
 import { layoutGraph } from '../src/layout.mjs';
 import { renderSvg } from '../src/svg.mjs';
+import { applyEdit, isEditable, spliceModule } from '../src/edit.mjs';
 
 const ROOT = resolve(dirname(fileURLToPath(import.meta.url)), '..');
 const USAGE = `arcod-graph — draw an .arc spec
@@ -125,8 +126,8 @@ try {
 // `ast.file` is whatever the compiler wrote: sometimes absolute, sometimes
 // relative to the spec directory. Resolve it once so the source pane and the
 // header never point at a path that does not exist.
-const specPath = (() => {
-  const file = ast.file ?? '';
+function resolveSpecPath(current) {
+  const file = current.file ?? '';
   if (file && isAbsolute(file) && existsSync(file)) return file;
   if (file) {
     const inside = join(resolve(spec), file);
@@ -135,7 +136,9 @@ const specPath = (() => {
     if (existsSync(beside)) return beside;
   }
   return resolve(spec);
-})();
+}
+
+const specPath = resolveSpecPath(ast);
 
 const environments = (ast.environments ?? []).map((env) => env.name);
 if (flags.env !== 'all' && !environments.includes(flags.env)) {
@@ -214,6 +217,141 @@ function graphLabel(current) {
   return parts.join(' · ');
 }
 
+// --------------------------------------------------------------------- editing
+// An edit is a three-step transaction: replace one clause range, let the
+// compiler judge it, and put the old bytes back if it complains. Nothing is
+// committed to disk that `arcod check` has not accepted.
+function compileAst() {
+  const args = ['ast', spec, '--json'];
+  const result = spawnSync(process.execPath, [arcodBin, ...args], { encoding: 'utf8', maxBuffer: 64 * 1024 * 1024 });
+  if (result.error) throw new Error('cannot run the compiler: ' + result.error.message);
+  if (!result.stdout || !result.stdout.trim().startsWith('{')) {
+    throw new Error((result.stderr || result.stdout || 'compiler produced no AST').trim());
+  }
+  return JSON.parse(result.stdout);
+}
+
+function runCheck() {
+  const result = spawnSync(process.execPath, [arcodBin, 'check', spec, '--json'], {
+    encoding: 'utf8',
+    maxBuffer: 64 * 1024 * 1024,
+  });
+  const text = (result.stdout || '').trim();
+  if (!text) {
+    return [{ severity: 'error', code: 'A000', file: specPath, range: { line: 1, col: 1 }, message: (result.stderr || 'check produced no report').trim() }];
+  }
+  try {
+    const parsed = JSON.parse(text);
+    return Array.isArray(parsed) ? parsed : [];
+  } catch {
+    return [{ severity: 'error', code: 'A000', file: specPath, range: { line: 1, col: 1 }, message: text.slice(0, 400) }];
+  }
+}
+
+function writeAtomic(file, text) {
+  const tmp = file + '.studio-' + process.pid + '.tmp';
+  writeFileSync(tmp, text);
+  renameSync(tmp, file);
+}
+
+function parseNodeId(nodeId) {
+  const match = /^(op|job):([^.]+)\.(.+)$/.exec(nodeId ?? '');
+  return match ? { kind: match[1], service: match[2], name: match[3] } : null;
+}
+
+function readBody(req) {
+  return new Promise((resolve, reject) => {
+    let size = 0;
+    const chunks = [];
+    req.on('data', (chunk) => {
+      size += chunk.length;
+      if (size > 256 * 1024) {
+        reject(new Error('request body too large'));
+        req.destroy();
+        return;
+      }
+      chunks.push(chunk);
+    });
+    req.on('end', () => resolve(Buffer.concat(chunks).toString('utf8')));
+    req.on('error', reject);
+  });
+}
+
+async function handleEdit(request) {
+  if (!request || typeof request !== 'object') return { status: 400, body: { ok: false, error: 'body must be JSON' } };
+  const { nodeId, field, value, env } = request;
+  if (!nodeId || !field) return { status: 400, body: { ok: false, error: 'nodeId and field are required' } };
+  if (!isEditable(field)) {
+    return { status: 400, body: { ok: false, error: 'field "' + field + '" is not editable yet' } };
+  }
+  const parsed = parseNodeId(nodeId);
+  if (!parsed) return { status: 400, body: { ok: false, error: 'unknown node id: ' + nodeId } };
+
+  let fresh;
+  try {
+    fresh = compileAst();
+  } catch (error) {
+    return { status: 500, body: { ok: false, error: 'compiler failed: ' + error.message } };
+  }
+  const service = (fresh.services ?? []).find((s) => s.name === parsed.service);
+  const member = (service?.contract ?? []).find((m) => m.name === parsed.name);
+  if (!service || !member) {
+    return { status: 404, body: { ok: false, error: 'no such operation: ' + nodeId } };
+  }
+
+  const file = resolveSpecPath(fresh);
+  const source = readFileSync(file, 'utf8');
+  const opText = source.slice(member.loc.offset, member.loc.end);
+
+  let edited;
+  try {
+    edited = applyEdit(opText, field, value);
+  } catch (error) {
+    return { status: 400, body: { ok: false, error: error.message } };
+  }
+
+  const wanted = env && env !== 'all' && environments.includes(env) ? env : 'all';
+  if (!edited.changed) {
+    return { status: 200, body: { ok: true, changed: false, payload: payloadFor(wanted) } };
+  }
+
+  writeAtomic(file, spliceModule(source, member.loc, edited.text));
+  const diagnostics = runCheck();
+  const errors = diagnostics.filter((d) => d.severity === 'error');
+  if (errors.length > 0) {
+    writeAtomic(file, source);
+    return {
+      status: 422,
+      body: {
+        ok: false,
+        reverted: true,
+        error: 'arcod check rejected the edit — ' + errors[0].code + ': ' + errors[0].message,
+        diagnostics: errors,
+      },
+    };
+  }
+
+  try {
+    ast = compileAst();
+    cache.clear();
+  } catch (error) {
+    writeAtomic(file, source);
+    return { status: 422, body: { ok: false, reverted: true, error: 'compiler could not re-read the file: ' + error.message } };
+  }
+
+  return {
+    status: 200,
+    body: {
+      ok: true,
+      changed: true,
+      before: edited.before,
+      after: edited.after,
+      diagnostics,
+      payload: payloadFor(wanted),
+    },
+  };
+}
+
 // --------------------------------------------------------------------- serving
 if (flags.serve) {
   const port = flags.serve;
@@ -225,8 +363,25 @@ if (flags.serve) {
     '.json': 'application/json; charset=utf-8',
     '.svg': 'image/svg+xml',
   };
+  let editing = Promise.resolve();
   const server = createServer((req, res) => {
     const url = new URL(req.url ?? '/', 'http://localhost');
+    if (req.method === 'POST' && url.pathname === '/api/edit') {
+      // Serialized: two panels saving at once must not interleave two splices
+      // on the same file.
+      editing = editing.then(async () => {
+        let result;
+        try {
+          const raw = await readBody(req);
+          result = await handleEdit(raw ? JSON.parse(raw) : null);
+        } catch (error) {
+          result = { status: 400, body: { ok: false, error: error.message } };
+        }
+        res.writeHead(result.status, { 'content-type': 'application/json; charset=utf-8', 'cache-control': 'no-store' });
+        res.end(JSON.stringify(result.body));
+      });
+      return;
+    }
     if (url.pathname === '/graph.json') {
       // Switching environment is a rebuild of the same AST, not a client-side
       // hide: positions move with the node set, and a hidden provider must not

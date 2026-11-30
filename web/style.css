@@ -218,3 +218,36 @@ pre.source span { white-space: pre; }
 .diag { background: #2a1c1c; border: 1px solid #6b2b2b; border-radius: 7px; padding: 7px 9px; margin-bottom: 6px; font-size: 11.5px; }
 .diag b { color: #ff8f8f; font-family: var(--mono); font-size: 10.5px; }
 .empty { color: var(--muted); font-size: 12px; }
+
+.edit-wrap { margin-bottom: 10px; }
+.row.edit { border-bottom: 0; padding: 0; align-items: center; }
+.row.edit .k { padding-top: 0; }
+.row.edit .v { display: flex; gap: 6px; align-items: center; flex: 1; }
+.row.edit input {
+  width: 100%;
+  min-width: 0;
+  background: #0c0e14;
+  border: 1px solid var(--line);
+  border-radius: 6px;
+  color: var(--text);
+  font: 10.5px var(--mono);
+  padding: 5px 6px;
+  outline: none;
+}
+.row.edit input:focus { border-color: #3d4a6b; }
+.row.edit button.save {
+  background: var(--panel-2);
+  border: 1px solid var(--line);
+  color: var(--text);
+  border-radius: 6px;
+  font-size: 10px;
+  padding: 4px 7px;
+  cursor: pointer;
+  flex-shrink: 0;
+}
+.row.edit button.save:hover:not(:disabled) { border-color: #3d4a6b; }
+.row.edit button.save:disabled { opacity: 0.35; cursor: default; }
+.note { font-size: 10.5px; font-family: var(--mono); min-height: 0; }
+.note.good { color: #63d2a0; }
+.note.bad { color: #ff8f8f; }
+.note.pending { color: var(--muted); }

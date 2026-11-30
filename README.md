@@ -29,6 +29,26 @@ In the viewer: drag to pan, wheel to zoom, `f` to fit, `/` to filter, `Esc` to
 clear. Selecting a node shows its clauses, its edges and the `.arc` fragment it
 came from. `Types` toggles the type rail.
 
+## Editing
+
+An operation's `route`, `errors` and `effects` are editable in the inspector.
+Saving is a transaction, not a rewrite:
+
+1. the edit replaces **one clause range** in the file — located by the `Loc` the
+   compiler reported, so comments, indentation and every untouched line survive;
+2. `arcod check` judges the result;
+3. if it complains, the previous bytes go back and the error is shown on the row
+   that caused it — nothing that does not compile reaches disk.
+
+Editing needs `--serve` (it is a `POST /api/edit`); the one-shot `--svg`/`--out`
+modes stay read-only. Verification: `node scripts/verify-edit.mjs` runs the whole
+loop against a temp copy of a real example and asserts that exactly one line
+changed, and that a rejected edit left the file untouched.
+
+Not editable yet, on purpose: types, invariants, `pre`/`post` clauses, adding and
+removing nodes. A half-editable inspector that quietly drops a clause is worse
+than a viewer.
+
 ## What is on the canvas
 
 | Node           | Comes from                                      |
