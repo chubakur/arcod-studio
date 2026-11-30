@@ -31,6 +31,7 @@ init();
 async function init() {
   let data;
   const shared = await readSharedSpec();
+  state.shared = Boolean(shared);
   state.backend = await createBackend(shared ? { source: shared.text, name: shared.name } : {});
   try {
     // ?env=prod makes a link shareable; the value is validated by the server.
@@ -381,6 +382,15 @@ function initStatic() {
 
   const select = $('#sample');
   const samples = window.ARCOD_SAMPLES ?? [];
+  if (state.shared) {
+    // The page was opened from a share link: say so instead of pretending one of
+    // the bundled samples is on screen.
+    const option = document.createElement('option');
+    option.value = '';
+    option.textContent = 'from link';
+    select.appendChild(option);
+    select.value = '';
+  }
   for (const sample of samples) {
     const option = document.createElement('option');
     option.value = sample.path;
@@ -390,6 +400,7 @@ function initStatic() {
   if (samples.length === 0) select.parentElement.style.display = 'none';
 
   select.addEventListener('change', async () => {
+    if (!select.value) return;
     select.disabled = true;
     try {
       const res = await fetch(select.value, { cache: 'no-store' });
