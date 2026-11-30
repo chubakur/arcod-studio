@@ -318,3 +318,168 @@ html:not(.static) .static-only { display: none; }
   resize: vertical;
 }
 .edit-wrap textarea[readonly] { opacity: 0.65; }
+
+/* ---- clause controls -------------------------------------------------------
+   The inspector edits a line of an .arc file, so every control has to be
+   narrower than the text it replaces and honest about what it will write. */
+
+.edit-wrap .row.edit.wide { align-items: flex-start; }
+.row.edit .v { flex-wrap: wrap; }
+
+/* A chip list: errors and effects are comma-separated names, and a comma in a
+   text box is a place to make a mistake. */
+.tok {
+  position: relative;
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px;
+  align-items: center;
+  flex: 1;
+  min-width: 0;
+  background: #0c0e14;
+  border: 1px solid var(--line);
+  border-radius: 6px;
+  padding: 3px 5px;
+  min-height: 27px;
+}
+.tok.open { border-color: #3d4a6b; }
+.tok-chips { display: contents; }
+.tok-chip {
+  display: inline-flex;
+  align-items: center;
+  gap: 2px;
+  background: #1a2030;
+  border: 1px solid #2a3244;
+  border-radius: 4px;
+  font: 10.5px var(--mono);
+  padding: 1px 2px 1px 5px;
+}
+.tok-chip-name { white-space: nowrap; }
+.tok-chip button.tok-drop {
+  background: transparent;
+  border: 0;
+  color: #6d768c;
+  cursor: pointer;
+  font: 11px var(--mono);
+  line-height: 1;
+  padding: 1px 3px;
+  border-radius: 3px;
+}
+.tok-chip button.tok-drop:hover { background: #2a1c1c; color: #ff8f8f; }
+.tok-empty { color: #5b6272; font: 10.5px var(--mono); padding: 1px 3px; }
+.tok-input {
+  flex: 1;
+  min-width: 60px;
+  background: transparent;
+  border: 0;
+  outline: none;
+  color: var(--text);
+  font: 10.5px var(--mono);
+  padding: 2px;
+}
+.tok-menu {
+  position: absolute;
+  z-index: 40;
+  top: calc(100% + 3px);
+  left: -1px;
+  right: -1px;
+  max-height: 190px;
+  overflow-y: auto;
+  background: #12151d;
+  border: 1px solid #2a3244;
+  border-radius: 7px;
+  box-shadow: 0 12px 26px rgba(0, 0, 0, 0.55);
+  padding: 3px;
+}
+.tok-group {
+  font-size: 9px;
+  text-transform: uppercase;
+  letter-spacing: 1px;
+  color: #5b6272;
+  padding: 5px 6px 3px;
+}
+.tok-option {
+  display: flex;
+  gap: 8px;
+  align-items: baseline;
+  width: 100%;
+  text-align: left;
+  background: transparent;
+  border: 0;
+  border-radius: 5px;
+  color: var(--text);
+  font: 10.5px var(--mono);
+  padding: 4px 6px;
+  cursor: pointer;
+}
+.tok-option.active, .tok-option:hover { background: #1d2434; }
+.tok-option-name { white-space: nowrap; }
+.tok-option-hint {
+  margin-left: auto;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  color: #5b6272;
+  font-size: 9.5px;
+}
+.tok-none { color: #5b6272; font: 10px var(--mono); padding: 5px 6px; }
+
+/* route: a method you pick, a path you type, and a line that says what the
+   path means. */
+.route {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px;
+  align-items: center;
+  flex: 1;
+  min-width: 0;
+}
+.route select.route-method {
+  background: #1a2030;
+  border: 1px solid #2a3244;
+  border-radius: 5px;
+  color: var(--text);
+  font: 10.5px var(--mono);
+  padding: 4px 3px;
+  cursor: pointer;
+}
+.route input.route-path { flex: 1; min-width: 90px; }
+.route-hint {
+  flex-basis: 100%;
+  font: 9.5px var(--mono);
+  color: #5b6272;
+  padding-left: 2px;
+  word-break: break-word;
+}
+.route-hint.bad { color: #ff8f8f; }
+.route-hint.note { color: #b9924a; }
+
+/* type: a box that completes from the module, and the definition underneath. */
+.type-field { display: flex; flex-wrap: wrap; flex: 1; min-width: 0; }
+.type-field input.type-input { flex: 1; min-width: 80px; }
+.type-hint {
+  flex-basis: 100%;
+  font: 9.5px var(--mono);
+  color: #5b6272;
+  padding: 3px 2px 0;
+  word-break: break-word;
+  /* A record can be a paragraph; two lines is what the row can afford. */
+  display: -webkit-box;
+  -webkit-line-clamp: 2;
+  -webkit-box-orient: vertical;
+  overflow: hidden;
+}
+.type-hint.bad { color: #ff8f8f; }
+.type-hint.note { color: #b9924a; }
+
+.strip-line { margin-top: 2px; }
+button.strip {
+  background: transparent;
+  border: 0;
+  color: #5b6272;
+  font: 9.5px var(--mono);
+  padding: 0;
+  cursor: pointer;
+  text-decoration: underline dotted;
+}
+button.strip:hover { color: #ff8f8f; }

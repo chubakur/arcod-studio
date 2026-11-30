@@ -3,8 +3,8 @@
 // the emitters take a registry instead of reaching into PROVIDERS directly, so
 // a provider declared by a plugin is as real as a built-in one — and check can
 // still prove it implements the capability.
-import { PROVIDERS, providerImplements } from './providers.js?v=152ec326';
-import { scanPlugins } from './plugins.js?v=152ec326';
+import { PROVIDERS, providerImplements } from './providers.js?v=d49946be';
+import { scanPlugins } from './plugins.js?v=d49946be';
 function shortCapability(capability) {
     return capability.includes('.') ? capability.split('.').pop() : capability;
 }

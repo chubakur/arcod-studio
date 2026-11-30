@@ -159,6 +159,8 @@ export function buildGraph(ast, opts = {}) {
         errors: clauses.errors?.names ?? [],
         jobOn: clauses.on?.value ?? null,
         jobSaga: clauses.saga?.value ?? null,
+        hasErrors: Boolean(clauses.errors),
+        hasEffects: Boolean(clauses.effects),
       };
     });
 
@@ -181,6 +183,15 @@ export function buildGraph(ast, opts = {}) {
           route: info.route,
           effects: info.effects,
           errors: info.errors,
+          // Which clauses exist at all. A clause can exist and be empty —
+          // `errors: none` — and the inspector must still offer it for editing
+          // rather than hide the row because the list has no items.
+          clauses: {
+            route: Boolean(info.route),
+            returns: Boolean(member.returns),
+            errors: Boolean(info.hasErrors),
+            effects: Boolean(info.hasEffects),
+          },
           contract: (member.clauses ?? [])
             .filter((c) => ['pre', 'post', 'on'].includes(c.kind))
             .map((c) => `${c.kind}: ${exprText(c.expr ?? c.value)}`),

@@ -1,5 +1,5 @@
-import { asOnce } from './check.js?v=152ec326';
-import { storageUse } from './capabilities.js?v=152ec326';
+import { asOnce } from './check.js?v=d49946be';
+import { storageUse } from './capabilities.js?v=d49946be';
 function rawName(type) {
     if (type.kind === 'named' && type.name)
         return type.name;

@@ -1,5 +1,5 @@
-import { asOnce } from './check.js?v=152ec326';
-import { parseRoute } from './emit/contract.js?v=152ec326';
+import { asOnce } from './check.js?v=d49946be';
+import { parseRoute } from './emit/contract.js?v=d49946be';
 const FORMS = ['create', 'read', 'update', 'delete', 'list'];
 function unwrap(type) {
     let current = type;

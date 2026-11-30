@@ -130,7 +130,30 @@ correct, and drawn at full weight it is unreadable. Five things keep it legible:
 ## Editing
 
 An operation's `name`, `route`, `returns`, `errors` and `effects` are editable
-in the inspector.
+in the inspector — through controls that know what the clause is, not a blank
+box that leaves you guessing at the syntax:
+
+- `route` is a **method list** and a path. The path completes from every route
+  already in the module, and the line underneath says what will be written
+  (`route: "POST /v1/tasks"`) plus what the compiler will say about it — a
+  `:tripId` the operation does not take is the same complaint `check` makes.
+- `returns` completes from the module's own `type` declarations and the
+  primitives, and shows the chosen definition as a one-line reminder.
+- `errors` and `effects` are **chips**, not a comma-separated string: the errors
+  already used in the module come first, then arcod's vocabulary (`Invalid`,
+  `Conflict`, `RateLimited`…); effects are grouped by the alias the service
+  declared and carry the signature from the capability table the compiler reads,
+  so `store.update` shows what it takes before you pick it. A name arcod has
+  never seen is still one Enter away — `check` is the judge, the picker is not.
+- `pre` and `post` are the exception: an expression has nothing to suggest, so
+  they stay a text box — but it is checked as you type, in the same words the
+  compiler would use (`a clause is one expression`), and the row says what line
+  it will write.
+- a clause that is missing can be **added**, and one that exists can be
+  **removed**: the row stays behind after the delete, saying so, so the removal
+  is not a one-way door. Adding inserts the line at the author's indent before
+  the closing brace; removing deletes exactly that line.
+
 Saving is a transaction, not a rewrite:
 
 1. the edit replaces **one clause range** in the file — located by the `Loc` the
@@ -269,7 +292,5 @@ node scripts/verify-samples.mjs  # every arcod demo + every arcod-samples spec
 
 ## Next
 
-- `pre`/`post` clauses, once an expression can be spliced as confidently as a
-  name list.
 - Watch mode: rerun on file change over the same server.
 - A sample picker: one server, a drop-down over `arcod-samples`.

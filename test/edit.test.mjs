@@ -69,8 +69,37 @@ test('bad values are refused before anything is written', () => {
   assert.throws(() => applyEdit(OP, 'post', 'true'), /use applyClauseEdit/);
 });
 
-test('a clause the node does not have cannot be invented', () => {
-  assert.throws(() => applyEdit(JOB, 'route', 'GET /x'), /no "route" clause/);
+test('a clause the node does not have is inserted inside its block', () => {
+  const result = applyEdit(JOB, 'route', 'GET /x');
+  assert.equal(result.changed, true);
+  assert.ok(result.text.includes('\n      route: "GET /x"\n'));
+  assert.ok(result.text.trimEnd().endsWith('}'));
+  assert.ok(result.text.startsWith(JOB.split('\n')[0]));
+});
+
+test('a bad value is refused whether or not the clause exists', () => {
+  assert.throws(() => applyEdit(JOB, 'route', 'GET x'), /POST \/v1\/orders/);
+});
+
+test('an empty value deletes the clause line and nothing beside it', () => {
+  const result = applyEdit(OP, 'errors', '');
+  assert.equal(result.changed, true);
+  assert.ok(!result.text.includes('errors:'));
+  assert.ok(result.text.includes('effects: store.set, uuid.new'));
+  assert.ok(result.text.includes('post: result != null'));
+  assert.equal(result.text.split('\n').length, OP.split('\n').length - 1);
+});
+
+test('deleting a clause that does not exist changes nothing', () => {
+  const result = applyEdit(JOB, 'errors', '');
+  assert.equal(result.changed, false);
+  assert.equal(result.text, JOB);
+});
+
+test('errors: none survives a round trip', () => {
+  const result = applyEdit(OP, 'errors', 'none');
+  assert.ok(result.text.includes('errors: none'));
+  assert.equal(applyEdit(result.text, 'errors', '').text.includes('errors:'), false);
 });
 
 test('clauseRange does not reach into a neighbouring line', () => {

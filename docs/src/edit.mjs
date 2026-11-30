@@ -64,6 +64,10 @@ const FIELD = {
   errors: {
     label: 'errors',
     validate(value) {
+      // `none` is a statement, not an empty field: the operation answers no
+      // named error. Kept legal so clearing the list in the inspector has
+      // exactly one spelling instead of a trailing comma.
+      if (value === 'none') return value;
       if (!NAME_LIST.test(value)) throw new Error('errors must be a comma-separated list: Invalid, NotFound');
       return value;
     },
@@ -74,6 +78,7 @@ const FIELD = {
   effects: {
     label: 'effects',
     validate(value) {
+      if (value === 'none') return value;
       if (!EFFECT_LIST.test(value)) throw new Error('effects are alias.name, comma-separated: store.insert, uuid.new');
       return value;
     },
@@ -126,7 +131,65 @@ export function clauseRange(opText, field) {
   return { start, end };
 }
 
-export function applyEdit(opText, field, value) {
+// The inspector asks before it writes: the same rule that gates an edit also
+// greys out the save button, so a typo is refused where it was typed instead of
+// coming back as a server error.
+export function validateValue(field, value) {
+  const trimmed = String(value ?? '').trim();
+  if (EXPR_FIELDS.includes(field)) {
+    // pre/post are expressions and have no FIELD entry on purpose.
+    if (!looksLikeExpression(trimmed)) {
+      throw new Error('a clause is one expression: result != null, title != null');
+    }
+    return;
+  }
+  const spec = FIELD[field];
+  if (!spec) throw new Error('field "' + field + '" is not editable');
+  if (trimmed === '') throw new Error(field + ' cannot be empty — remove the clause instead');
+  spec.validate(trimmed);
+}
+
+// Indentation of the line around an offset, so a clause inserted into an
+// operation lines up with the clauses the author already wrote.
+export function lineIndent(source, offset) {
+  const start = source.lastIndexOf('\n', offset) + 1;
+  return /^[ \t]*/.exec(source.slice(start, start + 120))[0];
+}
+
+function clauseIndent(opText) {
+  const close = opText.lastIndexOf('}');
+  if (close === -1) return null;
+  return lineIndent(opText, close) + '  ';
+}
+
+function insertClause(opText, field, trimmed, spec, opts) {
+  const close = opText.lastIndexOf('}');
+  if (close === -1) throw new Error('this node has no body to add a "' + field + '" clause to');
+  const line = clauseIndent(opText) ?? opts.indent ?? '  ';
+  const clause = line + field + ': ' + spec.format(trimmed);
+  // The new clause goes after the clauses the author already wrote, on its own
+  // line, at their indent — not against the opening brace where it would read
+  // as a header.
+  const lineStart = opText.lastIndexOf('\n', close) + 1;
+  if (lineStart > 0) {
+    return {
+      text: opText.slice(0, lineStart) + clause + '\n' + opText.slice(lineStart),
+      changed: true,
+      before: '',
+      after: trimmed,
+    };
+  }
+  // A one-line operation has no line to insert into, so the block becomes two.
+  const open = opText.lastIndexOf('{', close);
+  return {
+    text: opText.slice(0, open + 1) + '\n' + clause + '\n' + opText.slice(open + 1).replace(/^[ \t]*/, ''),
+    changed: true,
+    before: '',
+    after: trimmed,
+  };
+}
+
+export function applyEdit(opText, field, value, opts = {}) {
   // An expression clause is spliced against the module by applyClauseEdit: its
   // range is the expression, not the rest of the line, so this path is wrong
   // for it by construction.
@@ -136,14 +199,27 @@ export function applyEdit(opText, field, value) {
   const spec = FIELD[field];
   if (!spec) throw new Error('field "' + field + '" is not editable');
   const trimmed = String(value ?? '').trim();
+  if (trimmed === '') {
+    // Removing a clause is a line delete: `errors:` with nothing after it does
+    // not parse, and leaving the line behind would make the inspector lie.
+    if (field === 'returns') throw new Error('returns cannot be removed here');
+    const gone = clauseRange(opText, field);
+    if (!gone) return { text: opText, changed: false, before: '', after: '' };
+    const start = opText.lastIndexOf('\n', gone.start) + 1;
+    const newline = opText.indexOf('\n', gone.end);
+    const end = newline === -1 ? opText.length : newline + 1;
+    return {
+      text: opText.slice(0, start) + opText.slice(end),
+      changed: true,
+      before: opText.slice(start, end).replace(/\s+$/, ''),
+      after: '',
+    };
+  }
   spec.validate(trimmed);
   const range = field === 'returns' ? returnsRange(opText) : clauseRange(opText, field);
   if (!range) {
-    throw new Error(
-      field === 'returns'
-        ? 'this operation has no return type to edit'
-        : 'this node has no "' + field + '" clause to edit',
-    );
+    if (field === 'returns') throw new Error('this operation has no return type to edit');
+    return insertClause(opText, field, trimmed, spec, opts);
   }
   const before = opText.slice(range.start, range.end);
   const after = spec.format(trimmed);
@@ -169,7 +245,7 @@ export function spliceModule(source, loc, newText) {
 // A node's current value as the inspector shows it: the edit box starts from
 // what the compiler read, not from what the graph guessed.
 export function fieldValue(details, field) {
-  if (field === 'route') return details.route ?? '';
+  if (field === 'route' || field === 'returns') return details[field] ?? '';
   const list = details[field];
   return Array.isArray(list) ? list.join(', ') : '';
 }
@@ -414,11 +490,6 @@ export function addRule(source, service, rule) {
   const separator = before.endsWith('\n\n') ? '' : '';
   void separator;
   return { text: before + indent + text + '\n' + source.slice(lineStart), added: text };
-}
-
-function lineIndent(source, offset) {
-  const start = source.lastIndexOf('\n', offset) + 1;
-  return /^[ \t]*/.exec(source.slice(start, start + 64))[0];
 }
 
 // --------------------------------------------------------------- expressions

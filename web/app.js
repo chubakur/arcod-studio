@@ -7,6 +7,18 @@ import { layoutGraph } from '../src/layout.mjs';
 import { neighbourhood } from '../src/graph.mjs';
 import { createBackend } from './backend.js';
 import { buildHash, decodeSpec, encodeSpec, readHash } from './share.js';
+import { fieldValue, validateValue } from '../src/edit.mjs';
+import {
+  clausePreview,
+  effectChoices,
+  errorChoices,
+  expressionControl,
+  knownRoutes,
+  routeControl,
+  tokenControl,
+  typeChoices,
+  typeControl,
+} from './fields.js';
 
 const state = {
   data: null,
@@ -751,17 +763,17 @@ function renderAside(node) {
   if (editableNode) {
     // A `pre:` or `post:` line is editable only when there is exactly one of
     // it: with two, "the clause" is not a single range any more.
-    const fields = ['route', 'returns', 'pre', 'post', 'errors', 'effects'].filter((field) =>
-      field === 'route'
-        ? Boolean(details.route)
-        : field === 'returns'
-          ? Boolean(details.returns)
-          : field === 'pre' || field === 'post'
-            ? Boolean(details[field]) && (field === 'pre' ? details.preCount : details.postCount) === 1
-            : Array.isArray(details[field]) && details[field].length > 0,
-    );
+    const has = details.clauses ?? {};
+    const single = (field) => (field === 'pre' ? details.preCount : details.postCount) === 1 && Boolean(details[field]);
+    const present = (field) => (field === 'pre' || field === 'post' ? single(field) : has[field]);
     const editables = [renameRow(node, details)];
-    for (const field of fields) editables.push(editRow(node, field));
+    for (const field of ['route', 'returns', 'pre', 'post', 'errors', 'effects']) {
+      // The two name lists can be added back after they are removed, so their
+      // row stays even when the clause is gone — otherwise "remove the clause"
+      // would be a one-way door with no visible undo.
+      const addable = field === 'errors' || field === 'effects';
+      if (present(field) || addable) editables.push(editRow(node, field, present(field)));
+    }
     aside.appendChild(section('edit · checked by arcod', editables));
   }
 
@@ -798,82 +810,160 @@ function renderAside(node) {
   }
 }
 
-function editRow(node, field) {
+// One row per clause, and the row owns the shape of that clause: a method list
+// for the route, a completing box for the type, chips for the two name lists.
+// The value the row hands to the server is still exactly one line of text, so
+// the splice stays the same splice — the widget only decides what goes in it.
+function editRow(node, field, present = true) {
   const details = node.details || {};
+  // A scalar clause (route, returns, pre, post) is one value; a name list is
+  // joined. A clause that is missing starts empty so it can be added.
   const scalar = ['route', 'returns', 'pre', 'post'].includes(field);
-  const original = scalar ? String(details[field] ?? '') : (details[field] ?? []).join(', ');
+  const original = present ? (scalar ? String(details[field] ?? '') : fieldValue(details, field)) : '';
 
   const wrap = document.createElement('div');
   wrap.className = 'edit-wrap';
   wrap.dataset.field = field;
 
   const row = document.createElement('div');
-  row.className = 'row edit';
+  const wide = ['route', 'returns', 'pre', 'post'].includes(field);
+  row.className = 'row edit' + (wide ? ' wide' : '');
   const key = document.createElement('span');
   key.className = 'k';
   key.textContent = field;
 
   const value = document.createElement('span');
   value.className = 'v';
-  const input = document.createElement('input');
-  input.value = original;
-  input.spellcheck = false;
-  input.setAttribute('aria-label', field);
+
+  const note = document.createElement('div');
+  note.className = 'note';
+
   const save = document.createElement('button');
   save.className = 'save';
   save.type = 'button';
   save.textContent = 'save';
   save.disabled = true;
-  value.appendChild(input);
-  value.appendChild(save);
 
+  const control = makeControl();
+  value.appendChild(control.el);
+  value.appendChild(save);
   row.appendChild(key);
   row.appendChild(value);
+  wrap.appendChild(row);
 
-  const note = document.createElement('div');
-  note.className = 'note';
+  // Only a clause that exists can be removed. The return type lives in the
+  // operation header, so it is edited in place and never deleted.
+  wrap.appendChild(note);
 
-  const reset = () => {
-    input.value = original;
-    save.disabled = true;
-    note.textContent = '';
-    note.className = 'note';
-  };
+  if (present && (field === 'errors' || field === 'effects')) {
+    const stripLine = document.createElement('div');
+    stripLine.className = 'strip-line';
+    const strip = document.createElement('button');
+    strip.className = 'strip';
+    strip.type = 'button';
+    strip.textContent = 'remove the ' + field + ' clause';
+    strip.title = 'delete this line — arcod check still has the last word';
+    strip.addEventListener('click', () => commit(''));
+    stripLine.appendChild(strip);
+    wrap.appendChild(stripLine);
+  }
 
-  input.addEventListener('input', () => {
-    save.disabled = input.value.trim() === original.trim();
-    if (!save.disabled) {
-      note.textContent = '';
-      note.className = 'note';
+  function makeControl() {
+    if (field === 'route') {
+      const params = (details.params ?? []).map((param) => String(param).split(':')[0].trim());
+      return routeControl({
+        value: original,
+        routes: knownRoutes(state.graph),
+        params,
+        onChange: refresh,
+      });
     }
-  });
+    if (field === 'returns') {
+      return typeControl({ value: original, choices: typeChoices(state.graph), onChange: refresh });
+    }
+    if (field === 'pre' || field === 'post') {
+      return expressionControl({ field, value: original, onChange: refresh });
+    }
+    const serviceId = 'svc:' + node.id.slice(node.id.indexOf(':') + 1).split('.')[0];
+    return tokenControl({
+      field,
+      value: original,
+      choices: field === 'errors' ? errorChoices(state.graph) : effectChoices(state.graph, serviceId),
+      onChange: refresh,
+    });
+  }
 
-  input.addEventListener('keydown', (event) => {
+  function refresh() {
+    const current = control.getValue().trim();
+    let problem = '';
+    if (current === '') {
+      if (!present) {
+        // Nothing to fix: the row exists so the clause can be added.
+        save.disabled = true;
+        note.className = 'note';
+        note.textContent = 'no ' + field + ' clause yet — pick one to write it';
+        return;
+      }
+      problem = field === 'returns' ? 'a return type is required' : 'pick at least one — or remove the clause';
+    } else {
+      try {
+        validateValue(field, current);
+      } catch (error) {
+        problem = error.message;
+      }
+    }
+    const dirty = current !== original.trim();
+    save.disabled = Boolean(problem) || !dirty;
+    if (problem) {
+      note.className = 'note bad';
+      note.textContent = problem;
+      return;
+    }
+    note.className = 'note';
+    if (!dirty) {
+      note.textContent = present ? '' : 'no ' + field + ' clause yet — pick one to write it';
+      return;
+    }
+    note.textContent = field === 'route' ? '' : 'will write  ' + clausePreview(field, current);
+  }
+
+  wrap.addEventListener('keydown', (event) => {
+    if (control.keydown && control.keydown(event)) {
+      event.preventDefault();
+      return;
+    }
     if (event.key === 'Enter' && !save.disabled) {
       event.preventDefault();
-      commit();
+      commit(control.getValue().trim());
     } else if (event.key === 'Escape') {
-      reset();
+      control.setValue(original);
+      refresh();
     }
   });
 
-  save.addEventListener('click', commit);
+  save.addEventListener('click', () => commit(control.getValue().trim()));
 
-  async function commit() {
-    if (save.disabled) return;
+  function lock(locked) {
+    control.el.querySelectorAll('input, select, button').forEach((el) => {
+      el.disabled = locked;
+    });
+  }
+
+  async function commit(next) {
+    const wanted = String(next ?? '').trim();
     save.disabled = true;
-    input.disabled = true;
-    note.textContent = 'arcod check…';
+    lock(true);
     note.className = 'note pending';
+    note.textContent = 'arcod check…';
     try {
       const body = await state.backend.edit({
         nodeId: node.id,
         field,
-        value: input.value.trim(),
+        value: wanted,
         env: state.data.env,
       });
       if (!body.ok) {
-        input.disabled = false;
+        lock(false);
         save.disabled = false;
         note.textContent = body.error || 'edit rejected';
         note.className = 'note bad';
@@ -883,19 +973,22 @@ function editRow(node, field) {
       select(node.id, { scroll: false });
       const fresh = document.querySelector('.edit-wrap[data-field="' + field + '"] .note');
       if (fresh) {
-        fresh.textContent = body.changed ? 'saved · check clean' : 'unchanged';
+        fresh.textContent = body.changed
+          ? wanted === ''
+            ? 'clause removed · check clean'
+            : 'saved · check clean'
+          : 'unchanged';
         fresh.className = 'note good';
       }
     } catch (error) {
-      input.disabled = false;
+      lock(false);
       save.disabled = false;
       note.textContent = 'cannot reach the server: ' + error.message;
       note.className = 'note bad';
     }
   }
 
-  wrap.appendChild(row);
-  wrap.appendChild(note);
+  refresh();
   return wrap;
 }
 

@@ -129,6 +129,40 @@ try {
   await post2('/api/edit', { nodeId: opNode.id, field: 'returns', value: (opNode.details?.returns ?? 'string') });
   check('the module is back to its baseline', readFileSync(specFile, 'utf8') === baseline);
 
+  // ---- a clause is a line: it can leave and come back
+  // The inspector's chip lists start empty and can be emptied, so the two
+  // directions have to be exercised on a real file: the delete must take the
+  // line and nothing beside it, the insert must land at the author's indent.
+  const clauseOp = graph.nodes.find((n) => n.kind === 'op' && n.details?.route && (n.details?.errors ?? []).length > 0);
+  const withClause = readFileSync(specFile, 'utf8');
+  const clauseIndent = (text) => (/\n([ \t]+)errors:/.exec(text) ?? [])[1] ?? '';
+  const indentBefore = clauseIndent(withClause);
+  const countClause = (text) => (text.match(/\n[ \t]+errors:/g) ?? []).length;
+
+  const dropped = await post2('/api/edit', { nodeId: clauseOp.id, field: 'errors', value: '' });
+  const afterDrop = readFileSync(specFile, 'utf8');
+  check('a clause can be removed', dropped.status === 200 && dropped.body.ok === true, dropped.body.error);
+  check('exactly one clause line is gone', countClause(afterDrop) === countClause(withClause) - 1, countClause(afterDrop) + ' vs ' + countClause(withClause));
+  check(
+    'removing a clause deletes exactly one line',
+    afterDrop.split('\n').length === withClause.split('\n').length - 1,
+    afterDrop.split('\n').length + ' vs ' + withClause.split('\n').length,
+  );
+
+  const back = await post2('/api/edit', {
+    nodeId: clauseOp.id,
+    field: 'errors',
+    value: clauseOp.details.errors.join(', '),
+  });
+  const afterBack = readFileSync(specFile, 'utf8');
+  check('a missing clause is inserted again', back.status === 200 && back.body.ok === true, back.body.error);
+  check('the clause is back with the same names', afterBack.includes('errors: ' + clauseOp.details.errors.join(', ')));
+  check('the re-added clause keeps the author indent', clauseIndent(afterBack) === indentBefore, JSON.stringify(clauseIndent(afterBack)));
+  check(
+    'no line is lost or invented by the round trip',
+    afterBack.split('\n').sort().join('\n') === withClause.split('\n').sort().join('\n'),
+  );
+
   // ---- a whole new service
   const created = await post2('/api/add-service', { name: 'StudioProbe' });
   const withService = readFileSync(specFile, 'utf8');
