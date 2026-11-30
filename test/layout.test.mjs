@@ -163,3 +163,38 @@ test('an external call is flow, not a rail: it survives the refs layer being off
   assert.equal(layout.nodes.length, 3);
   assert.equal(layout.edges.length, 2);
 });
+
+test('a hidden kind takes its column and its edges out of the picture', () => {
+  const graph = {
+    nodes: [
+      node('svc:S', 'service', 'svc:S'),
+      node('op:S.a', 'op', 'svc:S'),
+      node('cap:kv', 'capability'),
+      node('type:Order', 'type'),
+    ],
+    edges: [
+      { id: 'e1', from: 'svc:S', to: 'cap:kv', kind: 'uses', label: 'store' },
+      { id: 'e2', from: 'op:S.a', to: 'type:Order', kind: 'type', label: 'result' },
+    ],
+    groups: [{ id: 'svc:S', kind: 'service', name: 'S' }],
+  };
+  const all = layoutGraph(graph, { refs: true });
+  const hidden = layoutGraph(graph, { refs: true, hide: new Set(['type']) });
+  assert.equal(all.nodes.length, 4);
+  assert.equal(hidden.nodes.length, 3);
+  // The edge into the hidden node goes with it — a wire to nowhere is a bug.
+  assert.deepEqual(hidden.edges.map((e) => e.id), ['e1']);
+  // And the remaining columns close up instead of leaving a hole.
+  assert.ok(hidden.width < all.width);
+});
+
+test('hiding does not delete the node from the model, only from the picture', () => {
+  const graph = {
+    nodes: [node('svc:S', 'service'), node('type:Order', 'type')],
+    edges: [],
+    groups: [],
+  };
+  const hidden = layoutGraph(graph, { refs: true, hide: ['type'] });
+  assert.equal(hidden.nodes.length, 1);
+  assert.equal(graph.nodes.length, 2);
+});

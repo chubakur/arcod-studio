@@ -91,3 +91,30 @@ test('a type reference carries no arrowhead, a call does', () => {
   assert.ok(!typeEdge.includes('marker-end'), 'a 0.8px dotted line with an arrow is a smudge');
   assert.ok(callEdge.includes('marker-end'));
 });
+
+test('an alias is printed once, not once per wire that carries it', () => {
+  const graph = {
+    nodes: [node('svc:A', 'service'), node('cap:db', 'capability'), node('prov:dev:pg', 'provider')],
+    edges: [
+      { id: 'e1', from: 'svc:A', to: 'cap:db', kind: 'uses', label: 'store' },
+      { id: 'e2', from: 'cap:db', to: 'prov:dev:pg', kind: 'bind', label: 'store' },
+    ],
+    groups: [],
+  };
+  const svg = renderSvg(graph, layoutGraph(graph, { refs: true }), { refs: true });
+  assert.equal((svg.match(/>store</g) ?? []).length, 1, 'the same word twice in one corridor is noise');
+});
+
+test('a binding that names something the use edge does not is still printed', () => {
+  const graph = {
+    nodes: [node('svc:A', 'service'), node('cap:db', 'capability'), node('prov:dev:pg', 'provider')],
+    edges: [
+      { id: 'e1', from: 'svc:A', to: 'cap:db', kind: 'uses', label: 'store' },
+      { id: 'e2', from: 'cap:db', to: 'prov:dev:pg', kind: 'bind', label: 'replica' },
+    ],
+    groups: [],
+  };
+  const svg = renderSvg(graph, layoutGraph(graph, { refs: true }), { refs: true });
+  assert.ok(svg.includes('>store<'));
+  assert.ok(svg.includes('>replica<'));
+});

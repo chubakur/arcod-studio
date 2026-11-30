@@ -117,13 +117,33 @@ export function renderSvg(graph, layout, options = {}) {
   // print on top of each other.
   const stack = new Map();
   const seen = new Map();
+  // An alias is printed once per capability, not once per wire that carries it:
+  // \"store\" on the service's use edge and \"store\" again on each provider
+  // binding is the same word three times in one corridor.
+  const capLabels = new Map();
   for (const edge of layout.edges) {
-    if (!LABELLED.has(edge.kind) || !edge.label) continue;
+    if (edge.kind !== 'uses' || !edge.label) continue;
+    if (!capLabels.has(edge.to)) capLabels.set(edge.to, new Set());
+    capLabels.get(edge.to).add(edge.label);
+  }
+  // A funnel is what makes a reference layer unreadable: twenty wires arriving
+  // at one point on a box look like a stain. Spreading the arrival over the
+  // target's edge turns the same fan into a comb you can count.
+  const arrivals = new Map();
+  for (const edge of layout.edges) {
+    if (!REF_EDGES.has(edge.kind)) continue;
+    if (!arrivals.has(edge.to)) arrivals.set(edge.to, []);
+    arrivals.get(edge.to).push(edge.id);
+  }
+  const redundant = (edge) =>
+    edge.kind === 'bind' && (capLabels.get(edge.from) ?? new Set()).has(edge.label);
+  for (const edge of layout.edges) {
+    if (!LABELLED.has(edge.kind) || !edge.label || redundant(edge)) continue;
     stack.set(edge.to, (stack.get(edge.to) ?? 0) + 1);
   }
   for (const edge of layout.edges) {
     if (!refs && REF_EDGES.has(edge.kind)) continue;
-    const path = edgePath(edge, layout);
+    const path = edgePath(edge, layout, arrivalOffset(edge, layout, arrivals, refs));
     if (!path) continue;
     const color = edgeColor(edge.kind);
     const flow = !REF_EDGES.has(edge.kind);
@@ -136,7 +156,7 @@ export function renderSvg(graph, layout, options = {}) {
         ? ''
         : ` marker-end="url(#arrow-${EDGE_COLOR[edge.kind] ? edge.kind : 'uses'})"`;
     let label = '';
-    if (LABELLED.has(edge.kind) && edge.label) {
+    if (LABELLED.has(edge.kind) && edge.label && !redundant(edge)) {
       const index = seen.get(edge.to) ?? 0;
       seen.set(edge.to, index + 1);
       label = edgeLabel(edge, layout, color, index, stack.get(edge.to) ?? 1);
@@ -194,12 +214,24 @@ function edgeLabel(edge, layout, color, index = 0, count = 1) {
   return `<text class="edge-label" x="${x}" y="${y + 3}" text-anchor="middle" font-size="9.5" fill="${color}" fill-opacity="0.95" paint-order="stroke" stroke="#0f1117" stroke-width="3.5" stroke-linejoin="round">${esc(truncate(edge.label, 16))}</text>`;
 }
 
-export function edgePath(edge, layout) {
+// Where a reference wire meets its target: never the same spot twice if the
+// box has room to spread out.
+function arrivalOffset(edge, layout, arrivals) {
+  const target = layout.nodes.find((n) => n.id === edge.to);
+  const peers = arrivals.get(edge.to);
+  if (!target || !peers || peers.length < 2) return 0;
+  const index = peers.indexOf(edge.id);
+  const room = Math.min(target.h - 18, (peers.length - 1) * 9);
+  const step = peers.length > 1 ? room / (peers.length - 1) : 0;
+  return (index - (peers.length - 1) / 2) * step;
+}
+
+export function edgePath(edge, layout, offset = 0) {
   const s = layout.nodes.find((n) => n.id === edge.from);
   const t = layout.nodes.find((n) => n.id === edge.to);
   if (!s || !t) return null;
   const sy = s.y + s.h / 2;
-  const ty = t.y + t.h / 2;
+  const ty = t.y + t.h / 2 + offset;
   if (t.x >= s.x + s.w) {
     const sx = s.x + s.w;
     const tx = t.x;

@@ -302,6 +302,9 @@ html:not(.static) .static-only { display: none; }
 #banner.warn { background: #3a2f16; border-color: #8a6a1f; color: #f0c46b; }
 #banner.error { background: #3a1c1c; border-color: #8a2f2f; color: #ff9a9a; }
 
+.type-def { margin-bottom: 10px; }
+.type-def .k { display: block; font-size: 10px; color: var(--muted); letter-spacing: 0.4px; margin-bottom: 4px; }
+.type-def textarea { width: 100%; }
 .edit-wrap textarea {
   width: 100%;
   background: var(--panel-2);

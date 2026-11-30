@@ -1095,39 +1095,39 @@ function typeSection(node) {
   box.appendChild(heading);
 
   const wrap = document.createElement('div');
-  wrap.className = 'edit-wrap';
+  wrap.className = 'type-def';
   wrap.dataset.field = 'definition';
-  const row = document.createElement('div');
-  row.className = 'row edit';
-  const key = document.createElement('span');
-  key.className = 'k';
-  key.textContent = 'definition';
-  const value = document.createElement('span');
-  value.className = 'v';
+
+  const label = document.createElement('div');
+  label.className = 'k';
+  label.textContent = 'definition';
+  wrap.appendChild(label);
+
+  // A record is a block, so the editor is one too: a one-line input would turn
+  // the definition into a scroller and hide half of what is being edited.
   const input = document.createElement('textarea');
   input.value = definition;
-  input.rows = Math.min(10, Math.max(2, definition.split('\n').length));
   input.spellcheck = false;
   input.setAttribute('aria-label', 'type definition');
+  input.style.height = Math.min(340, Math.max(76, definition.split('\n').length * 17 + 16)) + 'px';
+  wrap.appendChild(input);
+
+  const actions = document.createElement('div');
+  actions.className = 'add-actions';
   const save = document.createElement('button');
   save.className = 'save';
   save.type = 'button';
   save.textContent = 'save';
   save.disabled = true;
-  value.appendChild(input);
-  value.appendChild(save);
-  row.appendChild(key);
-  row.appendChild(value);
-  wrap.appendChild(row);
-
-  const note = document.createElement('div');
+  const note = document.createElement('span');
   note.className = 'note';
-  wrap.appendChild(note);
+  actions.appendChild(save);
+  actions.appendChild(note);
+  wrap.appendChild(actions);
 
   if (definition.includes('//')) {
     input.readOnly = true;
-    note.textContent = 'this definition has comments inside — edit it in your editor, the canvas would drop them';
-    note.className = 'note';
+    note.textContent = 'comments inside — edit it in your editor, the canvas would drop them';
     box.appendChild(wrap);
     return box;
   }
@@ -1162,7 +1162,7 @@ function typeSection(node) {
       }
       applyPayload(body.payload);
       select(node.id, { scroll: false });
-      const fresh = document.querySelector('.edit-wrap[data-field="definition"] .note');
+      const fresh = document.querySelector('.type-def[data-field="definition"] .note');
       if (fresh) {
         fresh.textContent = body.changed ? 'saved · check clean' : 'unchanged';
         fresh.className = 'note good';

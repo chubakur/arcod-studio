@@ -59,7 +59,7 @@ export function createStaticBackend({ source, name = 'main.arc' }) {
 
   function payloadFor(env, refs) {
     const ast = currentAst();
-    const graph = buildGraph(ast, { types: true, env: env === 'all' ? undefined : env });
+    const graph = buildGraph(ast, { types: true, source: text, env: env === 'all' ? undefined : env });
     let useRefs = refs;
     if (refs === 'auto') useRefs = layoutGraph(graph, { refs: false }).edges.length === 0;
     const layout = layoutGraph(graph, { refs: useRefs });

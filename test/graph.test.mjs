@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { buildGraph, attachDiagnostics } from '../src/graph.mjs';
+import { buildGraph, attachDiagnostics, neighbourhood } from '../src/graph.mjs';
 
 const loc = (line, endLine = line) => ({ line, col: 1, endLine, endCol: 2, offset: 0, end: 0 });
 
@@ -178,4 +178,21 @@ test('one environment at a time drops the other providers and their binds', () =
 
   const prod = buildGraph(ast, { types: false, env: 'prod' });
   assert.deepEqual(prod.nodes.filter((n) => n.kind === 'provider').map((n) => n.label), ['postgres']);
+});
+
+test('a neighbourhood is the node, its wires and their far ends', () => {
+  const graph = {
+    nodes: ['a', 'b', 'c', 'd'].map((id) => ({ id, kind: 'op' })),
+    edges: [
+      { id: 'a->b:calls', from: 'a', to: 'b', kind: 'calls' },
+      { id: 'c->b:calls', from: 'c', to: 'b', kind: 'calls' },
+      { id: 'b->d:seq', from: 'b', to: 'd', kind: 'seq' },
+    ],
+  };
+  const around = neighbourhood(graph, 'b');
+  assert.deepEqual([...around.nodes].sort(), ['a', 'b', 'c', 'd']);
+  assert.equal(around.edges.size, 3);
+  const aroundA = neighbourhood(graph, 'a');
+  assert.deepEqual([...aroundA.nodes].sort(), ['a', 'b']);
+  assert.deepEqual([...aroundA.edges], ['a->b:calls']);
 });
