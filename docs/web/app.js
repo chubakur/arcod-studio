@@ -2,12 +2,12 @@
 // Nothing here writes to the spec: the canvas is rebuilt from the compiler's AST
 // on every run, so the text stays the only source of truth.
 
-import { renderSvg, colorFor, edgeColor, kindLabel } from '../src/svg.mjs?v=ca46d7ce';
-import { layoutGraph } from '../src/layout.mjs?v=ca46d7ce';
-import { neighbourhood } from '../src/graph.mjs?v=ca46d7ce';
-import { createBackend } from './backend.js?v=ca46d7ce';
-import { buildHash, decodeSpec, encodeSpec, readHash } from './share.js?v=ca46d7ce';
-import { fieldValue, validateValue } from '../src/edit.mjs?v=ca46d7ce';
+import { renderSvg, colorFor, edgeColor, kindLabel } from '../src/svg.mjs?v=eae54630';
+import { layoutGraph } from '../src/layout.mjs?v=eae54630';
+import { neighbourhood } from '../src/graph.mjs?v=eae54630';
+import { createBackend } from './backend.js?v=eae54630';
+import { buildHash, decodeSpec, encodeSpec, readHash } from './share.js?v=eae54630';
+import { fieldValue, validateValue } from '../src/edit.mjs?v=eae54630';
 import {
   clausePreview,
   effectChoices,
@@ -18,7 +18,7 @@ import {
   tokenControl,
   typeChoices,
   typeControl,
-} from './fields.js?v=ca46d7ce';
+} from './fields.js?v=eae54630';
 
 const state = {
   data: null,
@@ -784,6 +784,7 @@ function renderAside(node) {
     }
   }
 
+  if (node.kind === 'service') aside.appendChild(section('rename · checked by arcod', [renameRow(node, details)]));
   if (node.kind === 'service') aside.appendChild(addOperationSection(node));
   if (node.kind === 'service' && details.rules && details.rules.length) aside.appendChild(rulesSection(node));
   if (node.kind === 'service') aside.appendChild(addRuleSection(node));
@@ -1157,7 +1158,7 @@ function renameRow(node, details) {
   const input = document.createElement('input');
   input.value = node.label;
   input.spellcheck = false;
-  input.setAttribute('aria-label', 'operation name');
+  input.setAttribute('aria-label', node.kind === 'service' ? 'service name' : 'operation name');
   const save = document.createElement('button');
   save.className = 'save';
   save.type = 'button';
@@ -1212,7 +1213,11 @@ function renameRow(node, details) {
       if (state.nodeEls.has(next)) select(next, { scroll: false });
       const fresh = document.querySelector('.edit-wrap[data-field="name"] .note');
       if (fresh) {
-        fresh.textContent = 'renamed · references updated · check clean';
+        const refs = body.renamed?.references;
+        fresh.textContent =
+          refs > 0
+            ? 'renamed · ' + refs + (refs === 1 ? ' reference' : ' references') + ' updated · check clean'
+            : 'renamed · check clean';
         fresh.className = 'note good';
       }
     } catch (error) {

@@ -25,6 +25,7 @@ import {
   EXPR_ON_ERROR,
   isEditable,
   renameOperation,
+  renameService,
   spliceModule,
 } from '../src/edit.mjs';
 
@@ -295,6 +296,8 @@ function writeAtomic(file, text) {
 }
 
 function parseNodeId(nodeId) {
+  const service = /^svc:([A-Za-z_][A-Za-z0-9_]*)$/.exec(nodeId ?? '');
+  if (service) return { kind: 'svc', service: service[1], name: null };
   const match = /^(op|job):([^.]+)\.(.+)$/.exec(nodeId ?? '');
   return match ? { kind: match[1], service: match[2], name: match[3] } : null;
 }
@@ -517,14 +520,40 @@ async function handleRename(request) {
   } catch (error) {
     return { status: 500, body: { ok: false, error: 'compiler failed: ' + error.message } };
   }
+  const file = resolveSpecPath(fresh);
+  const source = readFileSync(file, 'utf8');
+
+  // A service is named from other services (`call: Reports.prepare`), so its
+  // rename is a different splice: the declaration plus every qualified use.
+  if (parsed.kind === 'svc') {
+    const named = (fresh.services ?? []).find((s) => s.name === parsed.service);
+    if (!named) return { status: 404, body: { ok: false, error: 'no such service: ' + parsed.service } };
+    let serviceRename;
+    try {
+      serviceRename = renameService(source, named, request.name, fresh);
+    } catch (error) {
+      return { status: 400, body: { ok: false, error: error.message } };
+    }
+    if (!serviceRename.changed) {
+      return { status: 200, body: { ok: true, changed: false, payload: payloadFor(wantedEnv(request?.env)) } };
+    }
+    const serviceResult = commit(source, file, serviceRename.text, wantedEnv(request?.env));
+    if (serviceResult.body.ok) {
+      serviceResult.body.renamed = {
+        from: request.nodeId,
+        to: 'svc:' + serviceRename.to,
+        references: serviceRename.references,
+      };
+    }
+    return serviceResult;
+  }
+
   const service = (fresh.services ?? []).find((s) => s.name === parsed.service);
   const member = (service?.contract ?? []).find((m) => m.name === parsed.name);
   if (!service || !member) {
     return { status: 404, body: { ok: false, error: 'no such operation: ' + request.nodeId } };
   }
 
-  const file = resolveSpecPath(fresh);
-  const source = readFileSync(file, 'utf8');
   let renamed;
   try {
     renamed = renameOperation(source, service, member, request.name);

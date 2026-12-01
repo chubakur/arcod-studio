@@ -784,6 +784,7 @@ function renderAside(node) {
     }
   }
 
+  if (node.kind === 'service') aside.appendChild(section('rename · checked by arcod', [renameRow(node, details)]));
   if (node.kind === 'service') aside.appendChild(addOperationSection(node));
   if (node.kind === 'service' && details.rules && details.rules.length) aside.appendChild(rulesSection(node));
   if (node.kind === 'service') aside.appendChild(addRuleSection(node));
@@ -1157,7 +1158,7 @@ function renameRow(node, details) {
   const input = document.createElement('input');
   input.value = node.label;
   input.spellcheck = false;
-  input.setAttribute('aria-label', 'operation name');
+  input.setAttribute('aria-label', node.kind === 'service' ? 'service name' : 'operation name');
   const save = document.createElement('button');
   save.className = 'save';
   save.type = 'button';
@@ -1212,7 +1213,11 @@ function renameRow(node, details) {
       if (state.nodeEls.has(next)) select(next, { scroll: false });
       const fresh = document.querySelector('.edit-wrap[data-field="name"] .note');
       if (fresh) {
-        fresh.textContent = 'renamed · references updated · check clean';
+        const refs = body.renamed?.references;
+        fresh.textContent =
+          refs > 0
+            ? 'renamed · ' + refs + (refs === 1 ? ' reference' : ' references') + ' updated · check clean'
+            : 'renamed · check clean';
         fresh.className = 'note good';
       }
     } catch (error) {

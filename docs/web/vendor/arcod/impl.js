@@ -1,9 +1,9 @@
-import { createHash } from './shim/crypto.js?v=ca46d7ce';
-import { mkdir, readFile, writeFile } from './shim/fs-promises.js?v=ca46d7ce';
-import { existsSync } from './shim/fs.js?v=ca46d7ce';
-import { dirname, join } from './shim/path.js?v=ca46d7ce';
-import { spawnSync } from './shim/child_process.js?v=ca46d7ce';
-import { buildPrompts, estimateTokens } from './prompts.js?v=ca46d7ce';
+import { createHash } from './shim/crypto.js?v=eae54630';
+import { mkdir, readFile, writeFile } from './shim/fs-promises.js?v=eae54630';
+import { existsSync } from './shim/fs.js?v=eae54630';
+import { dirname, join } from './shim/path.js?v=eae54630';
+import { spawnSync } from './shim/child_process.js?v=eae54630';
+import { buildPrompts, estimateTokens } from './prompts.js?v=eae54630';
 export const DEFAULT_IMPL = {
     endpoint: 'http://localhost:11434',
     model: 'qwen2.5-coder:7b',

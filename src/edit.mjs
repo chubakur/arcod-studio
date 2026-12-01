@@ -539,6 +539,60 @@ export function deleteRule(source, service, label) {
   return { text: source.slice(0, line.offset) + source.slice(removeEnd), removed: cut.trim() };
 }
 
+// A service name is not local: `call: Reports.prepare` and `effects: ... Reports.send`
+// name it from other services, so a rename is one declaration plus every
+// qualified reference. Two things are refused rather than guessed at:
+//   - a name the module already uses for a type, error or enum, because
+//     `Task.title` could then mean a type and a regex cannot tell them apart;
+//   - a reference inside a comment or a string, because rewriting it would be a
+//     lie about the spec, not a rename.
+export function renameService(source, service, newName, ast) {
+  const oldName = service.name;
+  const name = String(newName ?? '').trim();
+  if (!IDENT.test(name)) throw new Error('service name must be an identifier: TaskBoard, Billing');
+  if (name === oldName) return { text: source, changed: false, from: oldName, to: oldName, references: 0 };
+
+  for (const other of ast?.services ?? []) {
+    if (other.name === name) throw new Error('the module already has a service named ' + name);
+  }
+  // A service and a type in one module may not share a name: the text would then
+  // read `Task.title` in two meanings and no regex could tell them apart.
+  if ([...(ast?.types ?? []), ...(ast?.errors ?? []), ...(ast?.enums ?? [])].some((d) => d.name === name)) {
+    throw new Error('the module already declares ' + name + ' — pick another name');
+  }
+  const shadow = [...(ast?.types ?? []), ...(ast?.errors ?? []), ...(ast?.enums ?? [])].find((d) => d.name === oldName);
+  if (shadow) {
+    const kind = (ast.types ?? []).includes(shadow) ? 'type' : (ast.errors ?? []).includes(shadow) ? 'error' : 'enum';
+    throw new Error(oldName + ' is also a declared ' + kind + ' — a rename would touch its references too');
+  }
+
+  const head = source.slice(service.loc.offset, Math.min(service.loc.end, service.loc.offset + 200));
+  const decl = /(?:external\s+)?service\s+([A-Za-z_][A-Za-z0-9_]*)/.exec(head);
+  if (!decl) throw new Error('cannot find the declaration of ' + oldName);
+  const nameAt = service.loc.offset + decl.index + decl[0].length - decl[1].length;
+  const edits = [{ start: nameAt, end: nameAt + oldName.length, text: name }];
+
+  const quoted = oldName.replace(/[.*+?^${}()|[\]\\]/g, '\\// --------------------------------------------------------------- expressions');
+  const refRe = new RegExp('(^|[^A-Za-z0-9_.])(' + quoted + ')(?=\\s*\\.)', 'g');
+  for (const found of source.matchAll(refRe)) {
+    const start = found.index + found[1].length;
+    if (start === nameAt) continue;
+    const line = source.slice(source.lastIndexOf('\n', start) + 1, source.indexOf('\n', start) === -1 ? source.length : source.indexOf('\n', start));
+    if (line.indexOf('//') !== -1 && line.indexOf('//') < start - (source.lastIndexOf('\n', start) + 1)) {
+      throw new Error('"' + oldName + '" is used in a comment on line ' + (found.input.slice(0, start).split('\n').length) + ' — rename it in your editor');
+    }
+    edits.push({ start, end: start + oldName.length, text: name });
+  }
+
+  edits.sort((a, b) => a.start - b.start);
+  let text = source;
+  for (let i = edits.length - 1; i >= 0; i -= 1) {
+    const edit = edits[i];
+    text = text.slice(0, edit.start) + edit.text + text.slice(edit.end);
+  }
+  return { text, changed: true, from: oldName, to: name, references: edits.length - 1 };
+}
+
 // --------------------------------------------------------------- expressions
 // `pre:` and `post:` are the one clause whose value is an expression, not a
 // name list. The compiler gives that expression its own range, so the splice is

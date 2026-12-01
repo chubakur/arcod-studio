@@ -11,6 +11,7 @@ import {
   applyClauseEdit,
   applyOnErrorEdit,
   deleteRule,
+  renameService,
   applyTypeEdit,
   deleteOperation,
   renameOperation,
@@ -506,4 +507,72 @@ test('an on error handler is not a pre or post clause', () => {
 
 test('a broken handler expression is refused before anything is written', () => {
   assert.throws(() => applyOnErrorEdit(ON_ERROR_SOURCE, onErrorClause(), 'title !='), /one expression/);
+});
+
+// ------------------------------------------------------------ service rename
+const RENAME_SOURCE = [
+  'service Reports : http {',
+  '  public op prepare() -> int {',
+  '    route: "POST /reports"',
+  '  }',
+  '}',
+  '',
+  'service Nightly : job {',
+  '  step prepare() -> int {',
+  '    call: Reports.prepare',
+  '  }',
+  '}',
+  '',
+].join('\n');
+
+const serviceRenameFixture = (source) => {
+  const at = source.indexOf('service Reports');
+  return {
+    source,
+    ast: {
+      services: [{ name: 'Reports', loc: { offset: at, end: source.indexOf('service Nightly') - 2 } }, { name: 'Nightly' }],
+      types: [],
+      errors: [],
+      enums: [],
+    },
+  };
+};
+
+test('renaming a service rewrites the declaration and its callers', () => {
+  const { source, ast } = serviceRenameFixture(RENAME_SOURCE);
+  const result = renameService(source, ast.services[0], 'Digests', ast);
+  assert.equal(result.references, 1);
+  assert.ok(result.text.includes('service Digests : http {'));
+  assert.ok(result.text.includes('call: Digests.prepare'));
+  assert.ok(!/\bReports\b/.test(result.text));
+});
+
+test('renaming to the same name changes nothing', () => {
+  const { source, ast } = serviceRenameFixture(RENAME_SOURCE);
+  const result = renameService(source, ast.services[0], 'Reports', ast);
+  assert.equal(result.changed, false);
+  assert.equal(result.text, source);
+});
+
+test('a name the module already uses is refused', () => {
+  const { source, ast } = serviceRenameFixture(RENAME_SOURCE);
+  assert.throws(() => renameService(source, ast.services[0], 'Nightly', ast), /already has a service/);
+});
+
+test('a service that shares a name with a type is not renamed by regex', () => {
+  const { source, ast } = serviceRenameFixture(RENAME_SOURCE);
+  const types = [{ name: 'Reports' }];
+  assert.throws(() => renameService(source, ast.services[0], 'Digests', { ...ast, types }), /also a declared type/);
+});
+
+test('a reference inside a comment is refused, not rewritten', () => {
+  const source = RENAME_SOURCE.replace('    call: Reports.prepare', '    // was Reports.prepare once\n    call: Reports.prepare');
+  const { ast } = serviceRenameFixture(RENAME_SOURCE);
+  const fixture = { ...ast, services: [{ name: 'Reports', loc: { offset: source.indexOf('service Reports'), end: source.indexOf('service Nightly') - 2 } }, { name: 'Nightly' }] };
+  assert.throws(() => renameService(source, fixture.services[0], 'Digests', fixture), /used in a comment/);
+});
+
+test('a bad service name is refused before anything is spliced', () => {
+  const { source, ast } = serviceRenameFixture(RENAME_SOURCE);
+  assert.throws(() => renameService(source, ast.services[0], '2x', ast), /identifier/);
 });

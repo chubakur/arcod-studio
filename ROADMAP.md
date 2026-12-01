@@ -38,7 +38,7 @@ Every mutation already returns `before` and `after`; nobody sees them.
 - no new endpoint, no second copy of the file: this is the same transaction,
   described.
 
-## E3 · Rename a service — `todo`
+## E3 · Rename a service — `done`
 
 Only operations can be renamed today; a service name is referenced from `call:`,
 `uses:` and saga steps, so a rename is a multi-site edit in one file.

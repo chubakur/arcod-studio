@@ -6,10 +6,10 @@
 // disk, or run a process. So a check here is a spec-only check, and a save is a
 // download.
 
-import { parse } from './vendor/arcod/parser.js?v=ca46d7ce';
-import { check } from './vendor/arcod/check.js?v=ca46d7ce';
-import { buildGraph } from '../src/graph.mjs?v=ca46d7ce';
-import { layoutGraph } from '../src/layout.mjs?v=ca46d7ce';
+import { parse } from './vendor/arcod/parser.js?v=eae54630';
+import { check } from './vendor/arcod/check.js?v=eae54630';
+import { buildGraph } from '../src/graph.mjs?v=eae54630';
+import { layoutGraph } from '../src/layout.mjs?v=eae54630';
 import {
   addOperation,
   addRule,
@@ -24,8 +24,9 @@ import {
   EXPR_ON_ERROR,
   isEditable,
   renameOperation,
+  renameService,
   spliceModule,
-} from '../src/edit.mjs?v=ca46d7ce';
+} from '../src/edit.mjs?v=eae54630';
 
 // W018 says "this operation has no body"; in a browser there are no impl files
 // to look at, so it would fire on every templated operation and mean nothing.
@@ -215,6 +216,25 @@ export function createStaticBackend({ source, name = 'main.arc' }) {
         ast = currentAst();
       } catch (error) {
         return Promise.resolve({ status: 500, body: { ok: false, error: 'the spec does not parse: ' + error.message } });
+      }
+      const serviceNode = /^svc:([A-Za-z_][A-Za-z0-9_]*)$/.exec(nodeId ?? '');
+      if (serviceNode) {
+        const named = (ast.services ?? []).find((s) => s.name === serviceNode[1]);
+        if (!named) return Promise.resolve({ status: 404, body: { ok: false, error: 'no such service: ' + serviceNode[1] } });
+        let serviceRename;
+        try {
+          serviceRename = renameService(text, named, name, ast);
+        } catch (error) {
+          return Promise.resolve(fail(error.message));
+        }
+        if (!serviceRename.changed) {
+          return Promise.resolve({ status: 200, body: { ok: true, changed: false, payload: payloadFor(env ?? view.env, view.refs) } });
+        }
+        return Promise.resolve(
+          commit(serviceRename.text, env, {
+            renamed: { from: nodeId, to: 'svc:' + serviceRename.to, references: serviceRename.references },
+          }),
+        );
       }
       const hit = lookup(ast, nodeId);
       if (!hit) return Promise.resolve({ status: 404, body: { ok: false, error: 'no such operation: ' + nodeId } });

@@ -222,6 +222,25 @@ try {
     (await post2('/api/edit', { nodeId: guard.id, field: 'pre', value: 'x != null' })).status === 400,
   );
 
+  // ---- a service rename touches its callers, so it is not a one-line splice
+  const svcNode = graph.nodes.find((n) => n.kind === 'service');
+  const beforeSvc = readFileSync(specFile, 'utf8');
+  const renamedSvc = await post2('/api/rename', { nodeId: svcNode.id, name: svcNode.label + 'Api' });
+  const afterSvc = readFileSync(specFile, 'utf8');
+  check('a service can be renamed', renamedSvc.status === 200 && renamedSvc.body.ok === true, renamedSvc.body.error);
+  check(
+    'the rename reports how many references it rewrote',
+    typeof renamedSvc.body.renamed?.references === 'number',
+  );
+  check('the old name is gone from the file', !new RegExp('\\b' + svcNode.label + '\\b').test(afterSvc), svcNode.label);
+  check('the file still checks clean after the rename', checkClean());
+  check(
+    'renaming a service to a name a type already uses is refused',
+    (await post2('/api/rename', { nodeId: 'svc:' + svcNode.label + 'Api', name: 'Task' })).status === 400,
+  );
+  const backSvc = await post2('/api/rename', { nodeId: 'svc:' + svcNode.label + 'Api', name: svcNode.label });
+  check('renaming it back restores the file', backSvc.status === 200 && readFileSync(specFile, 'utf8') === beforeSvc);
+
   // ---- an on error handler is a pair: the error and its expression
   const handlerNode = graph.nodes.find((n) => (n.details?.onErrors ?? []).length > 0);
   const handler = handlerNode.details.onErrors[0];

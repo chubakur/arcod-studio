@@ -186,6 +186,13 @@ ranges on the original text and applied from the end backwards, so a longer or
 shorter name cannot shift an offset under the next edit. A rename onto a taken
 name is refused before the file is touched.
 
+A **service** renames the same way, but the splice is wider: `call: Reports.prepare`
+names it from another service, so the declaration and every qualified reference
+go together and the note says how many. Two refusals worth knowing: a name the
+module already uses for a type, error or enum (`Task` as both a service and a
+type would make `Task.title` mean two things), and a reference inside a
+comment — rewriting a comment is a lie about the spec, not a rename.
+
 `+ service` in the header appends a whole service — with one `ping` operation so
 it compiles — after the last service, not at the end of the file: environments
 belong below the services.
