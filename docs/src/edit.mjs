@@ -7,7 +7,7 @@ const NAME_LIST = /^[A-Za-z_][A-Za-z0-9_]*(\s*,\s*[A-Za-z_][A-Za-z0-9_]*)*$/;
 const EFFECT_LIST = /^[A-Za-z_][A-Za-z0-9_]*(\.[A-Za-z_][A-Za-z0-9_]*)*(\s*,\s*[A-Za-z_][A-Za-z0-9_]*(\.[A-Za-z_][A-Za-z0-9_]*)*)*$/;
 const ROUTE = /^[A-Z][A-Z]*\s+\/\S*$/;
 
-export const EDITABLE = ['route', 'errors', 'effects', 'returns', 'pre', 'post'];
+export const EDITABLE = ['route', 'errors', 'effects', 'returns', 'pre', 'post', 'onerror'];
 
 // A type is not a clause line: it lives after `->` in the operation header, so
 // it gets its own range finder. Permissive on purpose — `arcod check` is the
@@ -545,6 +545,8 @@ export function deleteRule(source, service, label) {
 // as exact as the others: a trailing comment, a multi-line expression and the
 // indentation all stay where the author put them.
 export const EXPR_FIELDS = ['pre', 'post'];
+// Fields that are spliced by the expression range, not by the operation slice.
+export const EXPR_ON_ERROR = 'onerror';
 
 export function looksLikeExpression(value) {
   const text = String(value ?? '').trim();
@@ -560,6 +562,14 @@ export function looksLikeExpression(value) {
     if (depth < 0) return false;
   }
   return depth === 0;
+}
+
+// An `on error X: expr` line is the same shape as `post:` with a name in front:
+// the expression has its own range, so the splice is the expression and the
+// handler is identified by the error it names.
+export function applyOnErrorEdit(source, clause, value) {
+  if (!clause || clause.kind !== 'onerror') throw new Error('this is not an "on error" clause');
+  return applyClauseEdit(source, clause, value);
 }
 
 export function applyClauseEdit(source, clause, value) {

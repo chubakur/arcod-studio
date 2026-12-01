@@ -19,7 +19,7 @@ Status: `todo` · `doing` · `done`.
 
 ---
 
-## E1 · `on error` expressions — `todo`
+## E1 · `on error` expressions — `done`
 
 `on error Invalid: title != null` is a pair: an error name and an expression. It
 is the last clause shape the inspector cannot touch.
@@ -28,7 +28,7 @@ is the last clause shape the inspector cannot touch.
 - two handlers for the same error exposes neither (same rule as two `pre:` lines);
 - the panel names the error, so `Invalid` versus `Conflict` is not a guess.
 
-## E2 · Change preview — `todo`
+## E2 · Change preview — `done`
 
 Every mutation already returns `before` and `after`; nobody sees them.
 

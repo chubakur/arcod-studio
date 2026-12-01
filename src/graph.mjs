@@ -193,14 +193,17 @@ export function buildGraph(ast, opts = {}) {
             effects: Boolean(info.hasEffects),
           },
           contract: (member.clauses ?? [])
-            .filter((c) => ['pre', 'post', 'on'].includes(c.kind))
-            .map((c) => `${c.kind}: ${exprText(c.expr ?? c.value)}`),
+            .filter((c) => ['pre', 'post', 'on', 'onerror'].includes(c.kind))
+            .map((c) => clauseText(c)),
           // Expressions are editable when there is exactly one of the clause:
           // two `pre:` lines and "the pre clause" stops being a single thing.
           pre: singleClause(member, 'pre'),
           post: singleClause(member, 'post'),
           preCount: (member.clauses ?? []).filter((c) => c.kind === 'pre').length,
           postCount: (member.clauses ?? []).filter((c) => c.kind === 'post').length,
+          // One row per handler, keyed by the error. Two handlers for the same
+          // error are not "the handler", so neither is offered for editing.
+          onErrors: onErrorRows(member),
         },
       });
     }
@@ -435,6 +438,24 @@ function literalText(value) {
     default:
       return value.kind ?? '';
   }
+}
+
+function clauseText(clause) {
+  if (clause.kind === 'onerror') return 'on error ' + clause.error + ': ' + exprText(clause.expr);
+  return clause.kind + ': ' + exprText(clause.expr ?? clause.value);
+}
+
+function onErrorRows(member) {
+  const counts = new Map();
+  for (const c of member.clauses ?? []) {
+    if (c.kind === 'onerror') counts.set(c.error, (counts.get(c.error) ?? 0) + 1);
+  }
+  const rows = [];
+  for (const [error, count] of counts) {
+    const clause = (member.clauses ?? []).find((c) => c.kind === 'onerror' && c.error === error);
+    rows.push({ error, expr: exprText(clause.expr), single: count === 1 });
+  }
+  return rows;
 }
 
 function singleClause(member, kind) {

@@ -9,6 +9,7 @@ import {
   addRule,
   addService,
   applyClauseEdit,
+  applyOnErrorEdit,
   deleteRule,
   applyTypeEdit,
   deleteOperation,
@@ -483,4 +484,26 @@ test('an ambiguous rule is refused instead of removing the wrong line', () => {
     rules: [{ kind: 'index', path: 'Task.dueAt' }],
   };
   assert.throws(() => deleteRule(source, service, 'index Task.dueAt'), /more than one line/);
+});
+
+// ------------------------------------------------------------- on error
+const ON_ERROR_SOURCE = 'op a() -> int {\n  on error Invalid: title != null // keep me\n}\n';
+const onErrorClause = () => {
+  const at = ON_ERROR_SOURCE.indexOf('title != null');
+  return { kind: 'onerror', error: 'Invalid', expr: { kind: 'binary', loc: { offset: at, end: at + 'title != null'.length } } };
+};
+
+test('an on error expression is replaced by its own range', () => {
+  const result = applyOnErrorEdit(ON_ERROR_SOURCE, onErrorClause(), 'title != null && n > 0');
+  assert.equal(result.before, 'title != null');
+  assert.equal(result.text, 'op a() -> int {\n  on error Invalid: title != null && n > 0 // keep me\n}\n');
+});
+
+test('an on error handler is not a pre or post clause', () => {
+  assert.throws(() => applyOnErrorEdit(ON_ERROR_SOURCE, { kind: 'post', expr: onErrorClause().expr }, 'x'), /on error/);
+  assert.throws(() => applyOnErrorEdit(ON_ERROR_SOURCE, null, 'x'), /on error/);
+});
+
+test('a broken handler expression is refused before anything is written', () => {
+  assert.throws(() => applyOnErrorEdit(ON_ERROR_SOURCE, onErrorClause(), 'title !='), /one expression/);
 });

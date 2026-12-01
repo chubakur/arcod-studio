@@ -14,12 +14,14 @@ import {
   addOperation,
   addRule,
   applyClauseEdit,
+  applyOnErrorEdit,
   deleteRule,
   addService,
   applyEdit,
   applyTypeEdit,
   deleteOperation,
   EXPR_FIELDS,
+  EXPR_ON_ERROR,
   isEditable,
   renameOperation,
   spliceModule,
@@ -157,6 +159,23 @@ export function createStaticBackend({ source, name = 'main.arc' }) {
       }
       const hit = lookup(ast, nodeId);
       if (!hit) return Promise.resolve({ status: 404, body: { ok: false, error: 'no such operation: ' + nodeId } });
+      if (field === EXPR_ON_ERROR) {
+        const handlers = (hit.member.clauses ?? []).filter((c) => c.kind === 'onerror' && c.error === request.error);
+        if (!request.error) return Promise.resolve(fail('which error does this handler belong to?'));
+        if (handlers.length === 0) return Promise.resolve(fail('this operation has no "on error ' + request.error + '" clause'));
+        if (handlers.length > 1) return Promise.resolve(fail('this operation has ' + handlers.length + ' "on error ' + request.error + '" clauses'));
+        let handlerEdit;
+        try {
+          handlerEdit = applyOnErrorEdit(text, handlers[0], value);
+        } catch (error) {
+          return Promise.resolve(fail(error.message));
+        }
+        if (!handlerEdit.changed) {
+          return Promise.resolve({ status: 200, body: { ok: true, changed: false, payload: payloadFor(env ?? view.env, view.refs) } });
+        }
+        return Promise.resolve(commit(handlerEdit.text, env, { before: handlerEdit.before, after: handlerEdit.after }));
+      }
+
       if (EXPR_FIELDS.includes(field)) {
         const clause = (hit.member.clauses ?? []).find((c) => c.kind === field);
         const total = (hit.member.clauses ?? []).filter((c) => c.kind === field).length;

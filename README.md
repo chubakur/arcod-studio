@@ -222,8 +222,19 @@ knowing: a value that ends in a dangling operator is refused (`result != ` would
 swallow the next clause line into the expression), and an operation with two
 `pre:` lines exposes neither — "the pre clause" stops being one range.
 
-Still read-only, on purpose: the *body* of an invariant or an `atomic` block
-(they can be removed, not rewritten), and `on error` handlers.
+An `on error X: expr` line is a pair — an error and an expression — so each
+handler is its own row, named after its error: editing `Invalid` must not quietly
+rewrite `Conflict`. The splice is the expression, like `post:`; two handlers for
+the same error expose neither. A handler is never removed by clearing its
+expression (a clause with nothing after `:` does not parse): delete the line in
+your editor.
+
+Every accepted transaction reports what it replaced — `result != null → result !=
+null && result.id != null` — because a splice you cannot see is a splice you have
+to trust. It is the same transaction, described, not a second copy of the file.
+
+Still read-only, on purpose: the *body* of an invariant or an `atomic` block (they
+can be removed, not rewritten).
 A half-editable inspector that quietly drops a clause is worse than a viewer.
 
 ## What is on the canvas

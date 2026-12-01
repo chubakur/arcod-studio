@@ -222,6 +222,32 @@ try {
     (await post2('/api/edit', { nodeId: guard.id, field: 'pre', value: 'x != null' })).status === 400,
   );
 
+  // ---- an on error handler is a pair: the error and its expression
+  const handlerNode = graph.nodes.find((n) => (n.details?.onErrors ?? []).length > 0);
+  const handler = handlerNode.details.onErrors[0];
+  const beforeHandler = readFileSync(specFile, 'utf8');
+  const editedHandler = await post2('/api/edit', {
+    nodeId: handlerNode.id,
+    field: 'onerror',
+    error: handler.error,
+    value: handler.expr + ' && ' + handler.expr.split(' ')[0] + ' != null',
+  });
+  const afterHandler = readFileSync(specFile, 'utf8');
+  check('an on error handler can be rewritten', editedHandler.status === 200 && editedHandler.body.ok === true, editedHandler.body.error);
+  check('only the handler line changed', diffLines(beforeHandler, afterHandler).length === 1);
+  check(
+    'the handler is named in the response',
+    editedHandler.body.before === handler.expr && editedHandler.body.after === handler.expr + ' && ' + handler.expr.split(' ')[0] + ' != null',
+  );
+  check(
+    'a handler for an error that is not there is refused',
+    (await post2('/api/edit', { nodeId: handlerNode.id, field: 'onerror', error: 'Nope', value: 'x != null' })).status === 400,
+  );
+  check(
+    'a handler must name its error',
+    (await post2('/api/edit', { nodeId: handlerNode.id, field: 'onerror', value: 'x != null' })).status === 400,
+  );
+
   // ---- rules are removed line by line, and the file comes back untouched
   const ruleService = graph.nodes.find((n) => n.kind === 'service' && n.details?.rules?.length);
   const serviceName = ruleService.id.replace(/^svc:/, '');

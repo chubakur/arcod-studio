@@ -779,6 +779,9 @@ function renderAside(node) {
       if (present(field) || addable) editables.push(editRow(node, field, present(field)));
     }
     aside.appendChild(section('edit · checked by arcod', editables));
+    if (editableNode && (details.onErrors ?? []).length > 0) {
+      aside.appendChild(onErrorSection(node, details.onErrors));
+    }
   }
 
   if (node.kind === 'service') aside.appendChild(addOperationSection(node));
@@ -978,10 +981,12 @@ function editRow(node, field, present = true) {
       select(node.id, { scroll: false });
       const fresh = document.querySelector('.edit-wrap[data-field="' + field + '"] .note');
       if (fresh) {
+        // The transaction already knows what it replaced: say it, rather than a
+        // bare "saved". A splice you cannot see is a splice you have to trust.
         fresh.textContent = body.changed
           ? wanted === ''
             ? 'clause removed · check clean'
-            : 'saved · check clean'
+            : 'saved · ' + changeText(body.before, body.after)
           : 'unchanged';
         fresh.className = 'note good';
       }
@@ -999,6 +1004,140 @@ function editRow(node, field, present = true) {
 
 // Adding a node is the same transaction as editing one: the server inserts a
 // block inside the service's contract and keeps it only if arcod check agrees.
+
+// `on error X: expr` is a pair, so a row is per handler and names its error:
+// editing "Invalid" must not silently rewrite "Conflict". Two handlers for the
+// same error are not "the handler", so neither row is offered.
+function onErrorSection(node, handlers) {
+  const box = document.createElement('section');
+  const heading = document.createElement('h3');
+  heading.textContent = 'on error';
+  box.appendChild(heading);
+
+  for (const handler of handlers) {
+    if (!handler.single) {
+      const row = document.createElement('div');
+      row.className = 'row';
+      row.innerHTML =
+        '<span class="k">' + escape(handler.error) + '</span>' +
+        '<span class="v dim">two handlers for this error — edit them in your editor</span>';
+      box.appendChild(row);
+      continue;
+    }
+    box.appendChild(onErrorRow(node, handler));
+  }
+  return box;
+}
+
+function onErrorRow(node, handler) {
+  const wrap = document.createElement('div');
+  wrap.className = 'edit-wrap';
+  wrap.dataset.field = 'onerror';
+  wrap.dataset.error = handler.error;
+
+  const row = document.createElement('div');
+  row.className = 'row edit wide';
+  const key = document.createElement('span');
+  key.className = 'k';
+  key.textContent = handler.error;
+  key.title = 'on error ' + handler.error;
+
+  const value = document.createElement('span');
+  value.className = 'v';
+  const original = String(handler.expr ?? '');
+  const input = document.createElement('input');
+  input.className = 'expr-input';
+  input.spellcheck = false;
+  input.value = original;
+  input.setAttribute('aria-label', 'on error ' + handler.error);
+  input.placeholder = 'result.id != null';
+
+  const save = document.createElement('button');
+  save.className = 'save';
+  save.type = 'button';
+  save.textContent = 'save';
+  save.disabled = true;
+
+  const note = document.createElement('div');
+  note.className = 'note';
+
+  value.appendChild(input);
+  value.appendChild(save);
+  row.appendChild(key);
+  row.appendChild(value);
+  wrap.appendChild(row);
+  wrap.appendChild(note);
+
+  const refresh = () => {
+    const current = input.value.trim();
+    const dirty = current !== original.trim();
+    save.disabled = !current || !dirty;
+    if (!current) {
+      note.className = 'note bad';
+      note.textContent = 'a handler is one expression — to drop it, delete the line in your editor';
+      return;
+    }
+    if (!dirty) {
+      note.className = 'note';
+      note.textContent = '';
+      return;
+    }
+    note.className = 'note';
+    note.textContent = 'will write  on error ' + handler.error + ': ' + current;
+  };
+
+  input.addEventListener('input', refresh);
+  input.addEventListener('keydown', (event) => {
+    if (event.key === 'Enter' && !save.disabled) {
+      event.preventDefault();
+      commit(input.value.trim());
+    } else if (event.key === 'Escape') {
+      input.value = original;
+      refresh();
+    }
+  });
+  save.addEventListener('click', () => commit(input.value.trim()));
+
+  async function commit(next) {
+    save.disabled = true;
+    input.disabled = true;
+    note.className = 'note pending';
+    note.textContent = 'arcod check…';
+    try {
+      const body = await state.backend.edit({
+        nodeId: node.id,
+        field: 'onerror',
+        error: handler.error,
+        value: next,
+        env: state.data.env,
+      });
+      if (!body.ok) {
+        input.disabled = false;
+        save.disabled = false;
+        note.textContent = body.error || 'edit rejected';
+        note.className = 'note bad';
+        return;
+      }
+      applyPayload(body.payload);
+      select(node.id, { scroll: false });
+      const fresh = document.querySelector('.edit-wrap[data-error="' + handler.error + '"] .note');
+      if (fresh) {
+        fresh.textContent = body.changed
+          ? 'saved · ' + (body.before === body.after ? 'unchanged' : body.before + ' → ' + body.after)
+          : 'unchanged';
+        fresh.className = 'note good';
+      }
+    } catch (error) {
+      input.disabled = false;
+      save.disabled = false;
+      note.textContent = 'cannot reach the server: ' + error.message;
+      note.className = 'note bad';
+    }
+  }
+
+  refresh();
+  return wrap;
+}
 
 // Renaming touches the declaration and every reference to it, so it is its own
 // endpoint — but the same transaction: splice, check, revert on refusal.
@@ -1583,6 +1722,17 @@ function rulesSection(node) {
   box.appendChild(wrap);
   box.appendChild(note);
   return box;
+}
+
+// `before → after` for one value, trimmed from the left so the end of a long
+// expression — the part that differs — stays visible.
+function changeText(before, after) {
+  if (before == null || after == null) return 'check clean';
+  const clip = (text) => {
+    const value = String(text);
+    return value.length > 60 ? '…' + value.slice(-58) : value;
+  };
+  return clip(before) + ' → ' + clip(after);
 }
 
 function section(heading, nodes) {

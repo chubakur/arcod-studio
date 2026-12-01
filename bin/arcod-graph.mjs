@@ -15,12 +15,14 @@ import {
   addOperation,
   addRule,
   applyClauseEdit,
+  applyOnErrorEdit,
   deleteRule,
   addService,
   applyTypeEdit,
   applyEdit,
   deleteOperation,
   EXPR_FIELDS,
+  EXPR_ON_ERROR,
   isEditable,
   renameOperation,
   spliceModule,
@@ -342,6 +344,33 @@ async function handleEdit(request) {
 
   // `pre:` and `post:` are expressions with their own range, so they are spliced
   // against the module, not against a slice of the operation.
+  if (field === EXPR_ON_ERROR) {
+    if (!request.error) return { status: 400, body: { ok: false, error: 'which error does this handler belong to?' } };
+    const handlers = (member.clauses ?? []).filter((c) => c.kind === 'onerror' && c.error === request.error);
+    if (handlers.length === 0) {
+      return { status: 400, body: { ok: false, error: 'this operation has no "on error ' + request.error + '" clause' } };
+    }
+    if (handlers.length > 1) {
+      return { status: 400, body: { ok: false, error: 'this operation has ' + handlers.length + ' "on error ' + request.error + '" clauses — edit them in your editor' } };
+    }
+    let handlerEdit;
+    try {
+      handlerEdit = applyOnErrorEdit(source, handlers[0], value);
+    } catch (error) {
+      return { status: 400, body: { ok: false, error: error.message } };
+    }
+    const wantedOnErrorEnv = wantedEnv(env);
+    if (!handlerEdit.changed) {
+      return { status: 200, body: { ok: true, changed: false, payload: payloadFor(wantedOnErrorEnv) } };
+    }
+    const handlerResult = commit(source, file, handlerEdit.text, wantedOnErrorEnv);
+    if (handlerResult.body.ok) {
+      handlerResult.body.before = handlerEdit.before;
+      handlerResult.body.after = handlerEdit.after;
+    }
+    return handlerResult;
+  }
+
   if (EXPR_FIELDS.includes(field)) {
     const clause = (member.clauses ?? []).find((c) => c.kind === field);
     if (!clause) return { status: 400, body: { ok: false, error: 'this operation has no "' + field + '" clause' } };
