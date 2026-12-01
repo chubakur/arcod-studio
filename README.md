@@ -305,5 +305,6 @@ node scripts/verify-samples.mjs  # every arcod demo + every arcod-samples spec
 
 ## Next
 
-- Watch mode: rerun on file change over the same server.
-- A sample picker: one server, a drop-down over `arcod-samples`.
+[ROADMAP.md](ROADMAP.md) is the order of work: `on error` expressions, a change
+preview under every control, renaming a service or a type, invariant and `atomic`
+bodies, creating types and jobs, one-step undo, find on the canvas.

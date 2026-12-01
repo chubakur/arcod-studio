@@ -1,0 +1,123 @@
+# Roadmap
+
+The canvas is not a second source of truth. Every item below keeps that property:
+
+- the `.arc` text is the model; the canvas is a view of it;
+- an edit is a splice of one range, the rest of the file is byte-identical;
+- nothing reaches disk that `arcod check` has not accepted;
+- when the exact range is not knowable, the control is read-only and says why.
+
+Everything else — an undo stack, a diff view, a search box — is convenience on
+top of those four rules, not a replacement for them.
+
+**Definition of done** for every item: a unit test for the splice, an end-to-end
+check in `scripts/verify-edit.mjs` against a real example, a line in the README
+that says what is and is not editable, `node scripts/build-site.mjs`, and a look
+at the live page — the build status is not evidence that the page works.
+
+Status: `todo` · `doing` · `done`.
+
+---
+
+## E1 · `on error` expressions — `todo`
+
+`on error Invalid: title != null` is a pair: an error name and an expression. It
+is the last clause shape the inspector cannot touch.
+
+- each error gets its own field, keyed by the error name, editing `expr.loc`;
+- two handlers for the same error exposes neither (same rule as two `pre:` lines);
+- the panel names the error, so `Invalid` versus `Conflict` is not a guess.
+
+## E2 · Change preview — `todo`
+
+Every mutation already returns `before` and `after`; nobody sees them.
+
+- the note under a control reads `result != null → result != null && result.id`,
+  truncated from the left when long;
+- a rejected edit shows the same pair greyed out plus the checker's message;
+- no new endpoint, no second copy of the file: this is the same transaction,
+  described.
+
+## E3 · Rename a service — `todo`
+
+Only operations can be renamed today; a service name is referenced from `call:`,
+`uses:` and saga steps, so a rename is a multi-site edit in one file.
+
+- the declaration plus every `call: Name.op`, `uses: alias: Name.cap` and saga
+  step that names the service;
+- refuses a name the module already uses, and refuses when a reference sits inside
+  a comment (the splice would not be one range any more);
+- exactly one line changes per reference; the checker gates the rest.
+
+## E4 · Invariant and atomic bodies — `todo`
+
+Both are removable but not rewritable, which is half a feature.
+
+- an invariant body is `expr.loc`, like `pre`/`post`;
+- an `atomic` block is a list of steps: add, remove and rename one step, keeping
+  the `;` separator and the line where it is;
+- a body containing comments is read-only with an explanation (same rule as type
+  definitions).
+
+## E5 · Rename a type — `todo`
+
+- the declaration plus every `: Type`, `list<Type>`, `returns: Type` and field
+  type in the module;
+- refuses when the module already declares the name;
+- comments are not rewritten — a rename that would have to touch a comment is
+  refused with the line number.
+
+## E6 · Add a type, add a job — `todo`
+
+The canvas can add operations, services and rules; model types and jobs still
+come from the editor.
+
+- `type X = { ... }` inserted after the last type of the module;
+- `job name { schedule: ... }` inserted after the last operation of the service;
+- both go through the same transaction as everything else: one insert, checked,
+  reverted on failure.
+
+## E7 · Undo — `todo`
+
+One step, not a history: the previous bytes of the last transaction.
+
+- `POST /api/undo` restores the file as it was before the last accepted edit;
+- the payload says what will be undone (`post: result != null`);
+- a second undo after another edit does nothing — an undo stack that grows
+  silently is a second source of truth;
+- in the static build the same call rewinds the in-memory text.
+
+## E8 · Find on the canvas — `todo`
+
+- `/` focuses a filter box; typing filters by node name and service, keeping the
+  layout stable (no relayout per keystroke);
+- `Enter` selects the first match and centres it;
+- `Esc` clears the filter and leaves the selection alone.
+
+## E9 · Sample picker — `todo`
+
+One server over `arcod-samples`, a drop-down in the header, the same edit loop.
+
+## E10 · Watch mode — `todo`
+
+- `--watch` re-reads the spec on change and pushes the new graph over the same
+  server;
+- an edit from the canvas does not trigger a second read that would fight it.
+
+## E11 · Multi-file specs — `todo`
+
+Today the studio edits `main.arc`. A spec that spreads services over several
+files is shown but not editable, which is the same half-feature as E4.
+
+---
+
+## Out of scope, on purpose
+
+- **A second graph format.** The canonical AST is the pivot; a separate graph
+  schema would be a second model to keep in sync, and the first thing to drift.
+- **Free-form drawing on the canvas.** Positions are computed; dragging a node
+  is not an edit to the spec.
+- **A form for the whole module.** Editing a spec field by field is a different
+  product; the splice-one-range model is what keeps comments and layout alive.
+- **Typing in the canvas.** The editor is in the panel, next to the source
+  excerpt, so the text is always one glance away.
