@@ -26,6 +26,7 @@ import {
   isEditable,
   renameOperation,
   renameService,
+  renameType,
   spliceModule,
 } from '../src/edit.mjs';
 
@@ -217,6 +218,25 @@ export function createStaticBackend({ source, name = 'main.arc' }) {
         ast = currentAst();
       } catch (error) {
         return Promise.resolve({ status: 500, body: { ok: false, error: 'the spec does not parse: ' + error.message } });
+      }
+      const typeNode = /^type:([A-Za-z_][A-Za-z0-9_]*)$/.exec(nodeId ?? '');
+      if (typeNode) {
+        const decl = (ast.types ?? []).find((t) => t.name === typeNode[1]);
+        if (!decl) return Promise.resolve({ status: 404, body: { ok: false, error: 'no such type: ' + typeNode[1] } });
+        let typeRename;
+        try {
+          typeRename = renameType(text, decl, name, ast);
+        } catch (error) {
+          return Promise.resolve(fail(error.message));
+        }
+        if (!typeRename.changed) {
+          return Promise.resolve({ status: 200, body: { ok: true, changed: false, payload: payloadFor(env ?? view.env, view.refs) } });
+        }
+        return Promise.resolve(
+          commit(typeRename.text, env, {
+            renamed: { from: nodeId, to: 'type:' + typeRename.to, references: typeRename.references },
+          }),
+        );
       }
       const serviceNode = /^svc:([A-Za-z_][A-Za-z0-9_]*)$/.exec(nodeId ?? '');
       if (serviceNode) {

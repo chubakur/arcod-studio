@@ -2,12 +2,12 @@
 // Nothing here writes to the spec: the canvas is rebuilt from the compiler's AST
 // on every run, so the text stays the only source of truth.
 
-import { renderSvg, colorFor, edgeColor, kindLabel } from '../src/svg.mjs?v=b18937aa';
-import { layoutGraph } from '../src/layout.mjs?v=b18937aa';
-import { neighbourhood } from '../src/graph.mjs?v=b18937aa';
-import { createBackend } from './backend.js?v=b18937aa';
-import { buildHash, decodeSpec, encodeSpec, readHash } from './share.js?v=b18937aa';
-import { fieldValue, validateValue } from '../src/edit.mjs?v=b18937aa';
+import { renderSvg, colorFor, edgeColor, kindLabel } from '../src/svg.mjs?v=2ff99934';
+import { layoutGraph } from '../src/layout.mjs?v=2ff99934';
+import { neighbourhood } from '../src/graph.mjs?v=2ff99934';
+import { createBackend } from './backend.js?v=2ff99934';
+import { buildHash, decodeSpec, encodeSpec, readHash } from './share.js?v=2ff99934';
+import { fieldValue, validateValue } from '../src/edit.mjs?v=2ff99934';
 import {
   clausePreview,
   effectChoices,
@@ -18,7 +18,7 @@ import {
   tokenControl,
   typeChoices,
   typeControl,
-} from './fields.js?v=b18937aa';
+} from './fields.js?v=2ff99934';
 
 const state = {
   data: null,
@@ -784,7 +784,9 @@ function renderAside(node) {
     }
   }
 
-  if (node.kind === 'service') aside.appendChild(section('rename · checked by arcod', [renameRow(node, details)]));
+  if (node.kind === 'service' || node.kind === 'type') {
+    aside.appendChild(section('rename · checked by arcod', [renameRow(node, details)]));
+  }
   if (node.kind === 'service') aside.appendChild(addOperationSection(node));
   if (node.kind === 'service' && details.rules && details.rules.length) aside.appendChild(rulesSection(node));
   if (node.kind === 'service') aside.appendChild(addRuleSection(node));
@@ -1158,7 +1160,10 @@ function renameRow(node, details) {
   const input = document.createElement('input');
   input.value = node.label;
   input.spellcheck = false;
-  input.setAttribute('aria-label', node.kind === 'service' ? 'service name' : 'operation name');
+  input.setAttribute(
+    'aria-label',
+    node.kind === 'service' ? 'service name' : node.kind === 'type' ? 'type name' : 'operation name',
+  );
   const save = document.createElement('button');
   save.className = 'save';
   save.type = 'button';

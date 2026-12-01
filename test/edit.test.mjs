@@ -14,6 +14,7 @@ import {
   renameService,
   ruleBody,
   applyRuleBodyEdit,
+  renameType,
   applyTypeEdit,
   deleteOperation,
   renameOperation,
@@ -639,4 +640,89 @@ test('a rule that spans lines is refused instead of half-spliced', () => {
     '',
   ].join('\n');
   assert.throws(() => ruleBody(source, { kind: 'atomic', name: 'read', steps: [], loc: { line: 3 } }), /spans lines/);
+});
+
+// --------------------------------------------------------------- type rename
+const TYPE_SOURCE = [
+  'type TaskId = uuid',
+  'type Task = { id: TaskId, title: string }',
+  '',
+  'service Board : http {',
+  '  rules {',
+  '    unique Task.title',
+  '  }',
+  '',
+  '  public op create(t: Task) -> Task {',
+  '    route: "POST /v1/tasks"',
+  '  }',
+  '}',
+  '',
+].join('\n');
+
+// Reference nodes are found by their own text, not by counting occurrences:
+// the fixture must stay right when a comment elsewhere changes the offsets.
+const typeRefAt = (source, marker, name, offsetInMarker = 0) => {
+  const at = source.indexOf(marker);
+  if (at === -1) throw new Error('fixture is out of sync: ' + marker);
+  const start = at + offsetInMarker;
+  return { kind: 'named', name, args: [], loc: { offset: start, end: start + name.length } };
+};
+
+const typeAst = (source) => {
+  const declStart = source.indexOf('type Task =');
+  return {
+    types: [
+      { kind: 'type', name: 'TaskId', type: null, loc: { offset: source.indexOf('type TaskId'), end: source.indexOf('type Task =') - 1 } },
+      {
+        kind: 'type',
+        name: 'Task',
+        // `TaskId` inside the record and `Task` after the brace
+        type: { kind: 'record', fields: [{ name: 'id', type: typeRefAt(source, 'id: TaskId,', 'TaskId', 4) }] },
+        loc: { offset: declStart, end: source.indexOf('service Board') - 2 },
+      },
+    ],
+    services: [
+      {
+        name: 'Board',
+        rules: [
+          {
+            kind: 'unique',
+            path: 'Task.title',
+            loc: { line: source.split('\n').findIndex((line) => line.includes('unique Task.title')) + 1 },
+          },
+        ],
+        contract: [
+          {
+            name: 'create',
+            params: [{ name: 't', type: typeRefAt(source, 'create(t: Task)', 'Task', 10) }],
+            returns: typeRefAt(source, ') -> Task {', 'Task', 5),
+            clauses: [],
+          },
+        ],
+      },
+    ],
+    errors: [],
+    enums: [],
+  };
+};
+
+test('renaming a type rewrites the declaration, its references and rule paths', () => {
+  const result = renameType(TYPE_SOURCE, typeAst(TYPE_SOURCE).types[1], 'Ticket', typeAst(TYPE_SOURCE));
+  assert.ok(result.text.includes('type Ticket = {'));
+  assert.ok(result.text.includes('create(t: Ticket) -> Ticket {'));
+  assert.ok(result.text.includes('unique Ticket.title'));
+  assert.ok(!/\bTask\b/.test(result.text));
+});
+
+test('a type rename onto a declared name is refused', () => {
+  const ast = typeAst(TYPE_SOURCE);
+  assert.throws(() => renameType(TYPE_SOURCE, ast.types[1], 'TaskId', ast), /already declares/);
+  assert.throws(() => renameType(TYPE_SOURCE, ast.types[1], 'Board', ast), /already has a service/);
+});
+
+test('a comment that mentions the type is not a reference', () => {
+  const source = TYPE_SOURCE.replace('type Task = {', '// Task is the human key\ntype Task = {');
+  const result = renameType(source, typeAst(source).types[1], 'Ticket', typeAst(source));
+  assert.ok(result.text.includes('// Task is the human key'));
+  assert.ok(result.text.includes('type Ticket = {'));
 });

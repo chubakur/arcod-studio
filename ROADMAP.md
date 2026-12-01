@@ -59,7 +59,7 @@ Both are removable but not rewritable, which is half a feature.
 - a body containing comments is read-only with an explanation (same rule as type
   definitions).
 
-## E5 · Rename a type — `todo`
+## E5 · Rename a type — `done`
 
 - the declaration plus every `: Type`, `list<Type>`, `returns: Type` and field
   type in the module;

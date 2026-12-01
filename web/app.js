@@ -784,7 +784,9 @@ function renderAside(node) {
     }
   }
 
-  if (node.kind === 'service') aside.appendChild(section('rename · checked by arcod', [renameRow(node, details)]));
+  if (node.kind === 'service' || node.kind === 'type') {
+    aside.appendChild(section('rename · checked by arcod', [renameRow(node, details)]));
+  }
   if (node.kind === 'service') aside.appendChild(addOperationSection(node));
   if (node.kind === 'service' && details.rules && details.rules.length) aside.appendChild(rulesSection(node));
   if (node.kind === 'service') aside.appendChild(addRuleSection(node));
@@ -1158,7 +1160,10 @@ function renameRow(node, details) {
   const input = document.createElement('input');
   input.value = node.label;
   input.spellcheck = false;
-  input.setAttribute('aria-label', node.kind === 'service' ? 'service name' : 'operation name');
+  input.setAttribute(
+    'aria-label',
+    node.kind === 'service' ? 'service name' : node.kind === 'type' ? 'type name' : 'operation name',
+  );
   const save = document.createElement('button');
   save.className = 'save';
   save.type = 'button';

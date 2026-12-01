@@ -6,10 +6,10 @@
 // disk, or run a process. So a check here is a spec-only check, and a save is a
 // download.
 
-import { parse } from './vendor/arcod/parser.js?v=b18937aa';
-import { check } from './vendor/arcod/check.js?v=b18937aa';
-import { buildGraph } from '../src/graph.mjs?v=b18937aa';
-import { layoutGraph } from '../src/layout.mjs?v=b18937aa';
+import { parse } from './vendor/arcod/parser.js?v=2ff99934';
+import { check } from './vendor/arcod/check.js?v=2ff99934';
+import { buildGraph } from '../src/graph.mjs?v=2ff99934';
+import { layoutGraph } from '../src/layout.mjs?v=2ff99934';
 import {
   addOperation,
   addRule,
@@ -26,8 +26,9 @@ import {
   isEditable,
   renameOperation,
   renameService,
+  renameType,
   spliceModule,
-} from '../src/edit.mjs?v=b18937aa';
+} from '../src/edit.mjs?v=2ff99934';
 
 // W018 says "this operation has no body"; in a browser there are no impl files
 // to look at, so it would fire on every templated operation and mean nothing.
@@ -217,6 +218,25 @@ export function createStaticBackend({ source, name = 'main.arc' }) {
         ast = currentAst();
       } catch (error) {
         return Promise.resolve({ status: 500, body: { ok: false, error: 'the spec does not parse: ' + error.message } });
+      }
+      const typeNode = /^type:([A-Za-z_][A-Za-z0-9_]*)$/.exec(nodeId ?? '');
+      if (typeNode) {
+        const decl = (ast.types ?? []).find((t) => t.name === typeNode[1]);
+        if (!decl) return Promise.resolve({ status: 404, body: { ok: false, error: 'no such type: ' + typeNode[1] } });
+        let typeRename;
+        try {
+          typeRename = renameType(text, decl, name, ast);
+        } catch (error) {
+          return Promise.resolve(fail(error.message));
+        }
+        if (!typeRename.changed) {
+          return Promise.resolve({ status: 200, body: { ok: true, changed: false, payload: payloadFor(env ?? view.env, view.refs) } });
+        }
+        return Promise.resolve(
+          commit(typeRename.text, env, {
+            renamed: { from: nodeId, to: 'type:' + typeRename.to, references: typeRename.references },
+          }),
+        );
       }
       const serviceNode = /^svc:([A-Za-z_][A-Za-z0-9_]*)$/.exec(nodeId ?? '');
       if (serviceNode) {

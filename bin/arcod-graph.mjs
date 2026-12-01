@@ -27,6 +27,7 @@ import {
   isEditable,
   renameOperation,
   renameService,
+  renameType,
   spliceModule,
 } from '../src/edit.mjs';
 
@@ -297,8 +298,8 @@ function writeAtomic(file, text) {
 }
 
 function parseNodeId(nodeId) {
-  const service = /^svc:([A-Za-z_][A-Za-z0-9_]*)$/.exec(nodeId ?? '');
-  if (service) return { kind: 'svc', service: service[1], name: null };
+  const typed = /^(svc|type):([A-Za-z_][A-Za-z0-9_]*)$/.exec(nodeId ?? '');
+  if (typed) return { kind: typed[1], service: typed[2], name: null };
   const match = /^(op|job):([^.]+)\.(.+)$/.exec(nodeId ?? '');
   return match ? { kind: match[1], service: match[2], name: match[3] } : null;
 }
@@ -526,6 +527,31 @@ async function handleRename(request) {
 
   // A service is named from other services (`call: Reports.prepare`), so its
   // rename is a different splice: the declaration plus every qualified use.
+  // A type is a different scope: its declaration and every `named` reference the
+  // compiler tagged, plus any rule path that names it.
+  if (parsed.kind === 'type') {
+    const decl = (fresh.types ?? []).find((t) => t.name === parsed.service);
+    if (!decl) return { status: 404, body: { ok: false, error: 'no such type: ' + parsed.service } };
+    let typeRename;
+    try {
+      typeRename = renameType(source, decl, request.name, fresh);
+    } catch (error) {
+      return { status: 400, body: { ok: false, error: error.message } };
+    }
+    if (!typeRename.changed) {
+      return { status: 200, body: { ok: true, changed: false, payload: payloadFor(wantedEnv(request?.env)) } };
+    }
+    const typeResult = commit(source, file, typeRename.text, wantedEnv(request?.env));
+    if (typeResult.body.ok) {
+      typeResult.body.renamed = {
+        from: request.nodeId,
+        to: 'type:' + typeRename.to,
+        references: typeRename.references,
+      };
+    }
+    return typeResult;
+  }
+
   if (parsed.kind === 'svc') {
     const named = (fresh.services ?? []).find((s) => s.name === parsed.service);
     if (!named) return { status: 404, body: { ok: false, error: 'no such service: ' + parsed.service } };

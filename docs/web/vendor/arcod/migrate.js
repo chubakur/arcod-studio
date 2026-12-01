@@ -1,7 +1,7 @@
-import { createHash } from './shim/crypto.js?v=b18937aa';
-import { MYSQL } from './dialects.js?v=b18937aa';
-import { storageUse } from './capabilities.js?v=b18937aa';
-import { canonicalInstant, isIsoInstant } from './instant.js?v=b18937aa';
+import { createHash } from './shim/crypto.js?v=2ff99934';
+import { MYSQL } from './dialects.js?v=2ff99934';
+import { storageUse } from './capabilities.js?v=2ff99934';
+import { canonicalInstant, isIsoInstant } from './instant.js?v=2ff99934';
 const BUILTINS = new Set([
     'string', 'bytes', 'int', 'float', 'number', 'bool', 'boolean', 'uuid',
     'json', 'datetime', 'decimal', 'list', 'map', 'void', 'null',

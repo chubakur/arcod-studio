@@ -186,6 +186,15 @@ ranges on the original text and applied from the end backwards, so a longer or
 shorter name cannot shift an offset under the next edit. A rename onto a taken
 name is refused before the file is touched.
 
+A **type** renames with the tree, not with a regex: every reference the compiler
+tagged as a `named` node — field types, parameters, returns, nested generics —
+carries its own range, so the edits are collected from the AST and a comment that
+mentions the type keeps its words. Rule paths are the one exception (`unique
+Task.title` keeps the string, not a node), so the path is found on the rule's own
+line; if it cannot be found the rename is refused rather than half-done. The
+declaration plus every reference go in one transaction — `Task` → `Ticket` moved
+four references in the tasks example, the rule included.
+
 A **service** renames the same way, but the splice is wider: `call: Reports.prepare`
 names it from another service, so the declaration and every qualified reference
 go together and the note says how many. Two refusals worth knowing: a name the

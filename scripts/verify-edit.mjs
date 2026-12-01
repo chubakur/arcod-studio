@@ -183,12 +183,12 @@ try {
   check('the duplicate is refused', (await post2('/api/add-service', { name: 'StudioProbe' })).status === 400);
 
   // ---- a type definition, and a rule that the checker actually judges
-  const beforeType = readFileSync(specFile, 'utf8');
+  const beforeTypeEdit = readFileSync(specFile, 'utf8');
   const typeNode = graph.nodes.find((n) => n.kind === 'type' && n.details?.definition && !n.details.definition.includes('//'));
   const retyped = await post2('/api/edit-type', { nodeId: typeNode.id, value: 'string' });
-  const afterType = readFileSync(specFile, 'utf8');
+  const afterTypeEdit = readFileSync(specFile, 'utf8');
   check('a type definition can be rewritten', retyped.status === 200 && retyped.body.ok === true, retyped.body.error);
-  check('the type line changed, nothing else', diffLines(beforeType, afterType).length === 1);
+  check('the type line changed, nothing else', diffLines(beforeTypeEdit, afterTypeEdit).length === 1);
   const guarded = await post2('/api/edit-type', {
     nodeId: (graph.nodes.find((n) => n.kind === 'type' && (n.details?.definition ?? '').includes('//')) ?? {}).id ?? 'type:none',
     value: 'uuid',
@@ -240,6 +240,23 @@ try {
   );
   const backSvc = await post2('/api/rename', { nodeId: 'svc:' + svcNode.label + 'Api', name: svcNode.label });
   check('renaming it back restores the file', backSvc.status === 200 && readFileSync(specFile, 'utf8') === beforeSvc);
+
+  // ---- a type rename is collected from the AST, not from a regex over the text
+  // Task is the one with a rule that names it: `unique Task.title`.
+  const renamingType = graph.nodes.find((n) => n.id === 'type:Task');
+  const beforeTypeRename = readFileSync(specFile, 'utf8');
+  const renamedType = await post2('/api/rename', { nodeId: renamingType.id, name: 'Ticket' });
+  const afterTypeRename = readFileSync(specFile, 'utf8');
+  check('a type can be renamed', renamedType.status === 200 && renamedType.body.ok === true, renamedType.body.error);
+  check('the rule path follows the type', afterTypeRename.includes('unique Ticket.title'));
+  check('the old name is gone from the file', !new RegExp('\\b' + renamingType.label + '\\b').test(afterTypeRename));
+  check('the file still checks clean after the type rename', checkClean());
+  check(
+    'renaming a type onto a declared name is refused',
+    (await post2('/api/rename', { nodeId: 'type:Ticket', name: 'TaskId' })).status === 400,
+  );
+  const backType = await post2('/api/rename', { nodeId: 'type:Ticket', name: renamingType.label });
+  check('renaming the type back restores the file', backType.status === 200 && readFileSync(specFile, 'utf8') === beforeTypeRename);
 
   // ---- invariant and atomic bodies: a second spec, because these clauses only
   // exist there, and the compiler's range for a call is the one that lies.

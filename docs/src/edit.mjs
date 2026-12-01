@@ -456,6 +456,80 @@ export function addService(source, ast, input) {
   const base = source.endsWith('\n') ? source : source + '\n';
   return { text: base + '\n' + block + '\n', added: 'svc:' + service.name, service };
 }
+// A type name is referenced as a type: field types, parameters, returns, nested
+// generics. The compiler tags every one of those as a `named` node with its own
+// range, so the rename is collected from the AST and never from a regex over the
+// file — a comment that mentions the type is not a reference, and rewriting it
+// would be a lie. The one exception is a rule path (`unique Task.title`), where
+// the tree keeps the string and the position has to be found on the line.
+export function renameType(source, decl, newName, ast) {
+  const oldName = decl.name;
+  const name = String(newName ?? '').trim();
+  if (!IDENT.test(name)) throw new Error('type name must be an identifier: Task, TaskId');
+  if (name === oldName) return { text: source, changed: false, from: oldName, to: oldName, references: 0 };
+
+  for (const other of ast?.services ?? []) {
+    if (other.name === name) throw new Error('the module already has a service named ' + name);
+  }
+  for (const other of [...(ast?.types ?? []), ...(ast?.errors ?? []), ...(ast?.enums ?? [])]) {
+    if (other.name === name) throw new Error('the module already declares ' + name);
+  }
+
+  const head = source.slice(decl.loc.offset, Math.min(decl.loc.end, decl.loc.offset + 200));
+  const parsed = /^type\s+([A-Za-z_][A-Za-z0-9_]*)/.exec(head);
+  if (!parsed) throw new Error('cannot find the declaration of ' + oldName);
+  const nameAt = decl.loc.offset + parsed[0].length - parsed[1].length;
+  const edits = [{ start: nameAt, end: nameAt + oldName.length, text: name }];
+
+  const seen = new Set([nameAt]);
+  const refs = [];
+  collectNamed(ast, oldName, refs);
+  for (const ref of refs) {
+    if (seen.has(ref.start)) continue;
+    seen.add(ref.start);
+    if (source.slice(ref.start, ref.end) !== oldName) continue;
+    edits.push({ start: ref.start, end: ref.end, text: name });
+  }
+
+  for (const service of ast?.services ?? []) {
+    for (const rule of service.rules ?? []) {
+      if (!rule.path || !rule.path.startsWith(oldName + '.')) continue;
+      const lineNo = (rule.loc?.line ?? 1) - 1;
+      const lineStart = source.split('\n').slice(0, lineNo).reduce((sum, line) => sum + line.length + 1, 0);
+      const line = source.split('\n')[lineNo] ?? '';
+      const at = line.indexOf(oldName + '.');
+      if (at === -1) {
+        throw new Error('the rule "' + rule.path + '" names this type on line ' + (lineNo + 1) + ' — rename it in your editor');
+      }
+      const start = lineStart + at;
+      if (!seen.has(start)) {
+        seen.add(start);
+        edits.push({ start, end: start + oldName.length, text: name });
+      }
+    }
+  }
+
+  edits.sort((a, b) => a.start - b.start);
+  let text = source;
+  for (let i = edits.length - 1; i >= 0; i -= 1) {
+    const edit = edits[i];
+    text = text.slice(0, edit.start) + edit.text + text.slice(edit.end);
+  }
+  return { text, changed: true, from: oldName, to: name, references: edits.length - 1 };
+}
+
+function collectNamed(node, name, out) {
+  if (!node || typeof node !== 'object') return;
+  if (Array.isArray(node)) {
+    for (const item of node) collectNamed(item, name, out);
+    return;
+  }
+  if (node.kind === 'named' && node.name === name && node.loc?.offset != null && node.loc.end != null) {
+    out.push({ start: node.loc.offset, end: node.loc.end });
+    return;
+  }
+  for (const value of Object.values(node)) collectNamed(value, name, out);
+}
 // ------------------------------------------------------------- rule bodies
 // An invariant body is an expression and an atomic body is a step list. The
 // compiler does not give a *call* expression a range that covers the call — its
