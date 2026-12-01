@@ -2,12 +2,12 @@
 // Nothing here writes to the spec: the canvas is rebuilt from the compiler's AST
 // on every run, so the text stays the only source of truth.
 
-import { renderSvg, colorFor, edgeColor, kindLabel } from '../src/svg.mjs?v=0f818fc2';
-import { layoutGraph } from '../src/layout.mjs?v=0f818fc2';
-import { neighbourhood } from '../src/graph.mjs?v=0f818fc2';
-import { createBackend } from './backend.js?v=0f818fc2';
-import { buildHash, decodeSpec, encodeSpec, readHash } from './share.js?v=0f818fc2';
-import { fieldValue, validateValue } from '../src/edit.mjs?v=0f818fc2';
+import { renderSvg, colorFor, edgeColor, kindLabel } from '../src/svg.mjs?v=296a0053';
+import { layoutGraph } from '../src/layout.mjs?v=296a0053';
+import { neighbourhood } from '../src/graph.mjs?v=296a0053';
+import { createBackend } from './backend.js?v=296a0053';
+import { buildHash, decodeSpec, encodeSpec, readHash } from './share.js?v=296a0053';
+import { fieldValue, validateValue } from '../src/edit.mjs?v=296a0053';
 import {
   clausePreview,
   effectChoices,
@@ -18,7 +18,7 @@ import {
   tokenControl,
   typeChoices,
   typeControl,
-} from './fields.js?v=0f818fc2';
+} from './fields.js?v=296a0053';
 
 const state = {
   data: null,

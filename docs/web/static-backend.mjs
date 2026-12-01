@@ -6,10 +6,10 @@
 // disk, or run a process. So a check here is a spec-only check, and a save is a
 // download.
 
-import { parse } from './vendor/arcod/parser.js?v=0f818fc2';
-import { check } from './vendor/arcod/check.js?v=0f818fc2';
-import { buildGraph } from '../src/graph.mjs?v=0f818fc2';
-import { layoutGraph } from '../src/layout.mjs?v=0f818fc2';
+import { parse } from './vendor/arcod/parser.js?v=296a0053';
+import { check } from './vendor/arcod/check.js?v=296a0053';
+import { buildGraph } from '../src/graph.mjs?v=296a0053';
+import { layoutGraph } from '../src/layout.mjs?v=296a0053';
 import {
   addOperation,
   addRule,
@@ -28,7 +28,7 @@ import {
   renameService,
   renameType,
   spliceModule,
-} from '../src/edit.mjs?v=0f818fc2';
+} from '../src/edit.mjs?v=296a0053';
 
 // W018 says "this operation has no body"; in a browser there are no impl files
 // to look at, so it would fire on every templated operation and mean nothing.
@@ -433,7 +433,14 @@ export function createStaticBackend({ source, name = 'main.arc' }) {
       const step = lastTransaction;
       lastTransaction = null;
       const result = commit(step.previous, request?.env, { undone: step.label });
-      if (!result.body.ok) lastTransaction = step;
+      if (!result.body.ok) {
+        lastTransaction = step;
+      } else {
+        // commit() arms a new step (it cannot know it is undoing one); undoing an
+        // undo is not an undo, so the slot goes back to empty.
+        lastTransaction = null;
+        if (result.body.payload) result.body.payload.undo = undoState();
+      }
       return Promise.resolve(result);
     },
     setSource(next, nextName) {

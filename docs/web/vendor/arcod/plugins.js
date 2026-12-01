@@ -4,10 +4,10 @@
 // plugin code or changes resolution yet — `arcod providers --plugins` is a
 // read-only view, which is exactly what an operator needs before trusting a
 // package.
-import { readFileSync, existsSync, readdirSync } from './shim/fs.js?v=0f818fc2';
-import { homedir } from './shim/os.js?v=0f818fc2';
-import { dirname, join } from './shim/path.js?v=0f818fc2';
-import { PROVIDERS } from './providers.js?v=0f818fc2';
+import { readFileSync, existsSync, readdirSync } from './shim/fs.js?v=296a0053';
+import { homedir } from './shim/os.js?v=296a0053';
+import { dirname, join } from './shim/path.js?v=296a0053';
+import { PROVIDERS } from './providers.js?v=296a0053';
 export const PLUGIN_API = 1;
 const NAME = /^[a-z][a-z0-9_-]*$/;
 // Search order is fixed and documented: env, project, home. No network, no

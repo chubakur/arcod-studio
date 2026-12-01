@@ -433,7 +433,14 @@ export function createStaticBackend({ source, name = 'main.arc' }) {
       const step = lastTransaction;
       lastTransaction = null;
       const result = commit(step.previous, request?.env, { undone: step.label });
-      if (!result.body.ok) lastTransaction = step;
+      if (!result.body.ok) {
+        lastTransaction = step;
+      } else {
+        // commit() arms a new step (it cannot know it is undoing one); undoing an
+        // undo is not an undo, so the slot goes back to empty.
+        lastTransaction = null;
+        if (result.body.payload) result.body.payload.undo = undoState();
+      }
       return Promise.resolve(result);
     },
     setSource(next, nextName) {

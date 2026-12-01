@@ -7,8 +7,8 @@
 // The emitter targets Yandex Cloud because that is the provider the deploy
 // block names; anything else is an explicit error instead of a silently wrong
 // plan.
-import { imageContract } from '../deploy.js?v=0f818fc2';
-import { builtinRegistry } from '../registry.js?v=0f818fc2';
+import { imageContract } from '../deploy.js?v=296a0053';
+import { builtinRegistry } from '../registry.js?v=296a0053';
 function literal(bind, key) {
     const expr = bind.args[key];
     if (!expr || expr.kind !== 'literal' || expr.value == null)
