@@ -4,7 +4,7 @@
 // this proves nothing reaches disk that the compiler has not accepted.
 
 import { execFileSync, spawn } from 'node:child_process';
-import { cpSync, mkdtempSync, readFileSync, rmSync } from 'node:fs';
+import { cpSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { dirname, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -293,6 +293,43 @@ try {
   );
   const backType = await post2('/api/rename', { nodeId: 'type:Ticket', name: renamingType.label });
   check('renaming the type back restores the file', backType.status === 200 && readFileSync(specFile, 'utf8') === beforeTypeRename);
+
+  // ---- watch mode: a save in an editor is the same event as an edit
+  {
+    const watchDir = mkdtempSync(join(tmpdir(), 'arcod-studio-watch-'));
+    cpSync(SOURCE, watchDir, { recursive: true });
+    const watchPort = PORT + 500;
+    const watchBase = 'http://127.0.0.1:' + watchPort;
+    const watchFile = join(watchDir, 'main.arc');
+    const watchChild = spawn(process.execPath, [CLI, watchDir, '--serve', String(watchPort), '--watch'], { stdio: 'ignore' });
+    try {
+      for (let i = 0; i < 60; i += 1) {
+        try {
+          if ((await fetch(watchBase + '/graph.json')).ok) break;
+        } catch {
+          /* not up yet */
+        }
+        await new Promise((r) => setTimeout(r, 150));
+      }
+      const before = await (await fetch(watchBase + '/graph.json')).json();
+      check('the payload says it is watching', before.watch === true);
+      const text = readFileSync(watchFile, 'utf8');
+      writeFileSync(watchFile, text.replace('    // Filter, order and keyset pagination live in the query, not in the body.', ''));
+      let after = before;
+      for (let i = 0; i < 40; i += 1) {
+        await new Promise((r) => setTimeout(r, 150));
+        after = await (await fetch(watchBase + '/graph.json')).json();
+        if (after.version !== before.version) break;
+      }
+      check('a save on disk bumps the version', after.version > before.version, before.version + ' -> ' + after.version);
+      writeFileSync(watchFile, text);
+    } catch (error) {
+      check('watch harness', false, error.message);
+    } finally {
+      watchChild.kill('SIGTERM');
+      rmSync(watchDir, { recursive: true, force: true });
+    }
+  }
 
   // ---- invariant and atomic bodies: a second spec, because these clauses only
   // exist there, and the compiler's range for a call is the one that lies.

@@ -2,12 +2,12 @@
 // Nothing here writes to the spec: the canvas is rebuilt from the compiler's AST
 // on every run, so the text stays the only source of truth.
 
-import { renderSvg, colorFor, edgeColor, kindLabel } from '../src/svg.mjs?v=b8b45a37';
-import { layoutGraph } from '../src/layout.mjs?v=b8b45a37';
-import { neighbourhood } from '../src/graph.mjs?v=b8b45a37';
-import { createBackend } from './backend.js?v=b8b45a37';
-import { buildHash, decodeSpec, encodeSpec, readHash } from './share.js?v=b8b45a37';
-import { fieldValue, validateValue } from '../src/edit.mjs?v=b8b45a37';
+import { renderSvg, colorFor, edgeColor, kindLabel } from '../src/svg.mjs?v=d81d09b2';
+import { layoutGraph } from '../src/layout.mjs?v=d81d09b2';
+import { neighbourhood } from '../src/graph.mjs?v=d81d09b2';
+import { createBackend } from './backend.js?v=d81d09b2';
+import { buildHash, decodeSpec, encodeSpec, readHash } from './share.js?v=d81d09b2';
+import { fieldValue, validateValue } from '../src/edit.mjs?v=d81d09b2';
 import {
   clausePreview,
   effectChoices,
@@ -18,7 +18,7 @@ import {
   tokenControl,
   typeChoices,
   typeControl,
-} from './fields.js?v=b8b45a37';
+} from './fields.js?v=d81d09b2';
 
 const state = {
   data: null,
@@ -162,6 +162,26 @@ function showUndoState(data) {
       : 'nothing to undo yet';
 }
 
+// Watch mode: the server re-reads the file on its own, so the page has to notice.
+// Polling is enough at this scale and it is honest — no socket to reconnect, no
+// state to keep. Only the version matters: our own edit is already on screen.
+function watchForDiskChanges() {
+  if (!state.data?.watch) return;
+  if (state.watchTimer) clearInterval(state.watchTimer);
+  state.watchVersion = state.data.version;
+  state.watchTimer = setInterval(async () => {
+    try {
+      const fresh = await loadGraph(state.env, state.refs);
+      if (!fresh || fresh.version === state.watchVersion) return;
+      state.watchVersion = fresh.version;
+      applyPayload(fresh);
+      flash('re-read from disk');
+    } catch {
+      /* the server is restarting, or the file is briefly unreadable */
+    }
+  }, 2000);
+}
+
 function applyPayload(data) {
   state.data = data;
   showUndoState(data);
@@ -195,6 +215,7 @@ function applyPayload(data) {
   state.layout = layoutGraph(state.graph, { refs: state.refs, hide: state.hide });
 
   legend();
+  watchForDiskChanges();
   paint();
   repaintCounts();
 

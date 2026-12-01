@@ -5,6 +5,7 @@
 
 import { spawnSync } from 'node:child_process';
 import { createServer } from 'node:http';
+import { watch } from 'node:fs';
 import { existsSync, readFileSync, writeFileSync, renameSync, statSync } from 'node:fs';
 import { dirname, extname, isAbsolute, join, resolve, sep } from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -43,6 +44,7 @@ Options
   --svg <file>      write a standalone SVG of the same layout
   --serve [port]    serve the viewer on http://localhost:<port> (default 8177)
   --env <name>      project one environment's providers (default: all)
+  --watch           with --serve: re-read the spec when the file changes
   --refs            also draw capabilities, providers and types (default: off)
   --stdout          print the graph JSON instead of writing it
   --check           pass --check to the compiler (default: on)
@@ -52,7 +54,7 @@ ARCOD_BIN, or on PATH.
 `;
 
 const argv = process.argv.slice(2);
-const flags = { out: 'graph.json', svg: null, serve: null, stdout: false, check: true, env: 'all', refs: 'auto' };
+const flags = { out: 'graph.json', svg: null, serve: null, stdout: false, check: true, env: 'all', refs: 'auto', watch: false };
 let spec = null;
 
 for (let i = 0; i < argv.length; i += 1) {
@@ -82,6 +84,8 @@ for (let i = 0; i < argv.length; i += 1) {
     flags.env = argv[++i];
   } else if (arg.startsWith('--env=')) {
     flags.env = arg.slice(6);
+  } else if (arg === '--watch') {
+    flags.watch = true;
   } else if (arg === '--refs') {
     flags.refs = true;
   } else if (arg === '--stdout') {
@@ -176,6 +180,9 @@ if (flags.env !== 'all' && !environments.includes(flags.env)) {
 // The text behind the AST. It is re-read after every accepted edit: the source
 // excerpt in the inspector and the projection that swallows invariant bodies
 // both read it, and a stale copy would show the file before the edit.
+// Bumped whenever the spec is re-read from disk, by an edit or by the watcher.
+let version = 0;
+
 let fileText = (() => {
   try {
     return readFileSync(specPath, 'utf8');
@@ -211,6 +218,10 @@ function makePayload(env, refs) {
       nodes: layout.nodes.map((n) => ({ id: n.id, x: n.x, y: n.y, w: n.w, h: n.h })),
       groups: layout.groups,
     },
+    // The watch flag and a version: the page polls only when the server says
+    // somebody else may be writing the file, and redraws only on a real change.
+    watch: flags.watch,
+    version: version,
     files: [{ path: specPath, text: fileText }],
   };
 }
@@ -461,6 +472,7 @@ function commit(source, file, next, wanted, label, refs = flags.refs) {
   try {
     ast = compileAst();
     fileText = next;
+    version += 1;
     cache.clear();
   } catch (error) {
     writeAtomic(file, source);
@@ -859,6 +871,41 @@ if (flags.serve) {
     '.svg': 'image/svg+xml',
   };
   let editing = Promise.resolve();
+
+  // Watch mode: the file is the source of truth, so a save in an editor is the
+  // same event as an edit from the canvas — re-read, re-project, bump the version
+  // the page polls. Debounced, because an editor writes more than once.
+  if (flags.watch) {
+    let pending = null;
+    const reread = () => {
+      pending = null;
+      try {
+        const next = readFileSync(specPath, 'utf8');
+        if (next === fileText) return;
+        const freshAst = compileAst();
+        ast = freshAst;
+        fileText = next;
+        version += 1;
+        cache.clear();
+        console.log('arcod-studio: re-read ' + specPath + ' (v' + version + ')');
+      } catch (error) {
+        // A half-written file is not a reason to stop watching: the next save
+        // will be complete.
+        console.log('arcod-studio: could not re-read: ' + error.message);
+      }
+    };
+    try {
+      watch(dirname(specPath), { persistent: false }, (_event, filename) => {
+        if (filename && !String(filename).endsWith('.arc')) return;
+        clearTimeout(pending);
+        pending = setTimeout(reread, 120);
+      });
+      console.log('arcod-studio: watching ' + dirname(specPath));
+    } catch (error) {
+      console.log('arcod-studio: could not watch: ' + error.message);
+    }
+  }
+
   const server = createServer((req, res) => {
     const url = new URL(req.url ?? '/', 'http://localhost');
     if (req.method === 'POST' && url.pathname.startsWith('/api/')) {

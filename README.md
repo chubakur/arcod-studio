@@ -270,6 +270,15 @@ block that spans lines is refused: with no reliable end there is nothing honest
 to splice.
 A half-editable inspector that quietly drops a clause is worse than a viewer.
 
+## Watch mode
+
+`--watch` with `--serve` re-reads the spec when the file changes on disk: a save
+in your editor is the same event as an edit in the canvas. The page polls the
+version in the payload (two seconds, only when the server says it is watching)
+and redraws on a real change, so the two ways of editing do not fight. A
+half-written file is not an error — the next save is complete, and the watcher
+says so in the log and moves on.
+
 ## Undo
 
 One step, not a history: the header button restores the bytes from before the

@@ -162,6 +162,26 @@ function showUndoState(data) {
       : 'nothing to undo yet';
 }
 
+// Watch mode: the server re-reads the file on its own, so the page has to notice.
+// Polling is enough at this scale and it is honest — no socket to reconnect, no
+// state to keep. Only the version matters: our own edit is already on screen.
+function watchForDiskChanges() {
+  if (!state.data?.watch) return;
+  if (state.watchTimer) clearInterval(state.watchTimer);
+  state.watchVersion = state.data.version;
+  state.watchTimer = setInterval(async () => {
+    try {
+      const fresh = await loadGraph(state.env, state.refs);
+      if (!fresh || fresh.version === state.watchVersion) return;
+      state.watchVersion = fresh.version;
+      applyPayload(fresh);
+      flash('re-read from disk');
+    } catch {
+      /* the server is restarting, or the file is briefly unreadable */
+    }
+  }, 2000);
+}
+
 function applyPayload(data) {
   state.data = data;
   showUndoState(data);
@@ -195,6 +215,7 @@ function applyPayload(data) {
   state.layout = layoutGraph(state.graph, { refs: state.refs, hide: state.hide });
 
   legend();
+  watchForDiskChanges();
   paint();
   repaintCounts();
 

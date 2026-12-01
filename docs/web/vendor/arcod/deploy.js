@@ -1,4 +1,4 @@
-import { providerFor } from './providers.js?v=b8b45a37';
+import { providerFor } from './providers.js?v=d81d09b2';
 export const DEPLOY_PROVIDERS = {
     docker: {
         name: 'docker',

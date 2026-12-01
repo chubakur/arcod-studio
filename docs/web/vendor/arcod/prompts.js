@@ -1,10 +1,10 @@
-import { createHash } from './shim/crypto.js?v=b8b45a37';
-import { readdir, rm, rmdir } from './shim/fs-promises.js?v=b8b45a37';
-import { join } from './shim/path.js?v=b8b45a37';
-import { buildPlan } from './plan.js?v=b8b45a37';
-import { isGuarded, routeOf } from './emit/service.js?v=b8b45a37';
-import { signatureFor, shortFor, storageKind, storageUse } from './capabilities.js?v=b8b45a37';
-import { opEffects, payloadOf, planBody, planText } from './plan-body.js?v=b8b45a37';
+import { createHash } from './shim/crypto.js?v=d81d09b2';
+import { readdir, rm, rmdir } from './shim/fs-promises.js?v=d81d09b2';
+import { join } from './shim/path.js?v=d81d09b2';
+import { buildPlan } from './plan.js?v=d81d09b2';
+import { isGuarded, routeOf } from './emit/service.js?v=d81d09b2';
+import { signatureFor, shortFor, storageKind, storageUse } from './capabilities.js?v=d81d09b2';
+import { opEffects, payloadOf, planBody, planText } from './plan-body.js?v=d81d09b2';
 // The prompt folder is an artifact, so it may only hold the prompts the
 // current contract declares. A rerun after an operation is removed must drop
 // its <op>.md: a stale task tells the model to write a body for a route that no

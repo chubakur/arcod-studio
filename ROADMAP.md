@@ -100,7 +100,7 @@ One step, not a history: the previous bytes of the last transaction.
 
 One server over `arcod-samples`, a drop-down in the header, the same edit loop.
 
-## E10 · Watch mode — `todo`
+## E10 · Watch mode — `done`
 
 - `--watch` re-reads the spec on change and pushes the new graph over the same
   server;
