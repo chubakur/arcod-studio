@@ -202,6 +202,16 @@ module already uses for a type, error or enum (`Task` as both a service and a
 type would make `Task.title` mean two things), and a reference inside a
 comment — rewriting a comment is a lie about the spec, not a rename.
 
+`+ type` and `+ workflow` in the header declare the two things a spec keeps
+outside its services. A type is inserted after the last type — below the module
+block, above the services that use it, because a type appended at the end of the
+file would read as an afterthought and land under the environments. A workflow
+is appended after the last workflow with a cron trigger, which is the only
+schedule the grammar accepts in v0.1 (`schedule:` on an operation is refused by
+the compiler). Both go through the same transaction as everything else, and a
+type nothing uses yet says so instead of pretending: it is not drawn, because the
+canvas draws types that connect.
+
 `+ service` in the header appends a whole service — with one `ping` operation so
 it compiles — after the last service, not at the end of the file: environments
 belong below the services.

@@ -365,6 +365,68 @@ export function deleteOperation(source, member) {
   return { text: source.slice(0, start) + source.slice(end), removed: source.slice(start, end) };
 }
 
+// ------------------------------------------------------- types and workflows
+// Both are whole declarations rather than one range, so both are inserts at a
+// place the module already established: after the last type, after the last
+// workflow. Appending at the end of the file would put a type below the services
+// that use it, and a workflow above the environments that bind it.
+
+function lineEndAfter(source, offset) {
+  const newline = source.indexOf('\n', offset);
+  return newline === -1 ? source.length : newline;
+}
+
+export function addType(source, ast, name, definition) {
+  const typeName = String(name ?? '').trim();
+  const body = String(definition ?? '').trim();
+  if (!IDENT.test(typeName)) throw new Error('a type name is an identifier: Task, TaskId');
+  if (!looksLikeType(body, { multiline: true })) {
+    throw new Error('a type must be a type expression: uuid, list<Task>, { id: uuid }');
+  }
+  const taken = [
+    ...(ast?.types ?? []),
+    ...(ast?.errors ?? []),
+    ...(ast?.enums ?? []),
+    ...(ast?.services ?? []),
+  ].some((decl) => decl.name === typeName);
+  if (taken) throw new Error('the module already declares ' + typeName);
+
+  const block = 'type ' + typeName + ' = ' + body + '\n';
+  const types = ast?.types ?? [];
+  if (types.length > 0) {
+    const last = types[types.length - 1];
+    const at = lineEndAfter(source, last.loc.end) + 1;
+    return { text: source.slice(0, at) + block + source.slice(at), added: 'type:' + typeName };
+  }
+  const anchor = /^(?:external\s+)?(?:service|error|enum|workflow)\s/m.exec(source);
+  if (anchor) {
+    return { text: source.slice(0, anchor.index) + block + '\n' + source.slice(anchor.index), added: 'type:' + typeName };
+  }
+  const base = source.endsWith('\n') ? source : source + '\n';
+  return { text: base + '\n' + block, added: 'type:' + typeName };
+}
+
+const CRON = /^[0-9*/,\-]+(\s+[0-9*/,\-]+){4}$/;
+
+export function addWorkflow(source, ast, name, schedule) {
+  const workflowName = String(name ?? '').trim();
+  const cron = String(schedule ?? '').trim();
+  if (!IDENT.test(workflowName)) throw new Error('a workflow name is an identifier: Nightly, Cleanup');
+  if (!CRON.test(cron)) throw new Error('a cron trigger is five fields: 0 3 * * *');
+  if ((ast?.workflows ?? []).some((w) => w.name === workflowName)) {
+    throw new Error('the module already has a workflow named ' + workflowName);
+  }
+  const block = 'workflow ' + workflowName + ' {\n  trigger cron("' + cron + '")\n}\n';
+  const workflows = ast?.workflows ?? [];
+  if (workflows.length > 0) {
+    const last = workflows[workflows.length - 1];
+    const at = lineEndAfter(source, last.loc.end) + 1;
+    return { text: source.slice(0, at) + '\n' + block, added: 'workflow:' + workflowName };
+  }
+  const base = source.endsWith('\n') ? source : source + '\n';
+  return { text: base + '\n' + block, added: 'workflow:' + workflowName };
+}
+
 // --------------------------------------------------------------- naming + new
 
 // References to an operation live in three places: the declaration, saga or

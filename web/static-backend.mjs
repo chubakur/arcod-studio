@@ -13,6 +13,8 @@ import { layoutGraph } from '../src/layout.mjs';
 import {
   addOperation,
   addRule,
+  addType,
+  addWorkflow,
   applyClauseEdit,
   applyOnErrorEdit,
   applyRuleBodyEdit,
@@ -142,7 +144,7 @@ export function createStaticBackend({ source, name = 'main.arc' }) {
         ok: true,
         changed: true,
         diagnostics,
-        payload: payloadFor(env ?? view.env, view.refs),
+        payload: payloadFor(env ?? view.env, extra?.refs === 'all' ? true : extra?.refs === 'off' ? false : view.refs),
         ...extra,
       },
     };
@@ -402,6 +404,36 @@ export function createStaticBackend({ source, name = 'main.arc' }) {
       }
       return Promise.resolve(commit(removal.text, env, { removed: removal.removed }));
     },
+    addType(request) {
+      let ast;
+      try {
+        ast = currentAst();
+      } catch (error) {
+        return Promise.resolve({ status: 500, body: { ok: false, error: 'the spec does not parse: ' + error.message } });
+      }
+      let addition;
+      try {
+        addition = addType(text, ast, request?.name, request?.definition);
+      } catch (error) {
+        return Promise.resolve(fail(error.message));
+      }
+      return Promise.resolve(commit(addition.text, request?.env, { added: addition.added, label: 'add type ' + request?.name }));
+    },
+    addWorkflow(request) {
+      let ast;
+      try {
+        ast = currentAst();
+      } catch (error) {
+        return Promise.resolve({ status: 500, body: { ok: false, error: 'the spec does not parse: ' + error.message } });
+      }
+      let addition;
+      try {
+        addition = addWorkflow(text, ast, request?.name, request?.schedule);
+      } catch (error) {
+        return Promise.resolve(fail(error.message));
+      }
+      return Promise.resolve(commit(addition.text, request?.env, { added: addition.added, label: 'add workflow ' + request?.name }));
+    },
     editRule(request) {
       const { serviceName, rule, value, env } = request ?? {};
       let ast;
@@ -465,6 +497,8 @@ export function createStaticBackend({ source, name = 'main.arc' }) {
     editType: unwrap(raw.editType),
     addRule: unwrap(raw.addRule),
     undo: unwrap(raw.undo),
+    addType: unwrap(raw.addType),
+    addWorkflow: unwrap(raw.addWorkflow),
     editRule: unwrap(raw.editRule),
     deleteRule: unwrap(raw.deleteRule),
   };

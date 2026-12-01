@@ -2,12 +2,12 @@
 // Nothing here writes to the spec: the canvas is rebuilt from the compiler's AST
 // on every run, so the text stays the only source of truth.
 
-import { renderSvg, colorFor, edgeColor, kindLabel } from '../src/svg.mjs?v=296a0053';
-import { layoutGraph } from '../src/layout.mjs?v=296a0053';
-import { neighbourhood } from '../src/graph.mjs?v=296a0053';
-import { createBackend } from './backend.js?v=296a0053';
-import { buildHash, decodeSpec, encodeSpec, readHash } from './share.js?v=296a0053';
-import { fieldValue, validateValue } from '../src/edit.mjs?v=296a0053';
+import { renderSvg, colorFor, edgeColor, kindLabel } from '../src/svg.mjs?v=b8b45a37';
+import { layoutGraph } from '../src/layout.mjs?v=b8b45a37';
+import { neighbourhood } from '../src/graph.mjs?v=b8b45a37';
+import { createBackend } from './backend.js?v=b8b45a37';
+import { buildHash, decodeSpec, encodeSpec, readHash } from './share.js?v=b8b45a37';
+import { fieldValue, validateValue } from '../src/edit.mjs?v=b8b45a37';
 import {
   clausePreview,
   effectChoices,
@@ -18,7 +18,7 @@ import {
   tokenControl,
   typeChoices,
   typeControl,
-} from './fields.js?v=296a0053';
+} from './fields.js?v=b8b45a37';
 
 const state = {
   data: null,
@@ -170,6 +170,8 @@ function applyPayload(data) {
   if (state.backend && state.backend.mode === 'static') syncHash();
   state.env = data.env ?? 'all';
   state.refs = data.refs === true;
+  // The backend reads this so a mutation answers with the same layer.
+  if (typeof window !== 'undefined') window.ARCOD_REFS = state.refs;
   const refsButton = $('#refs');
   refsButton.classList.toggle('on', state.refs);
   refsButton.title = state.refs
@@ -360,6 +362,8 @@ function wire() {
   });
 
   $('#new-service').addEventListener('click', () => newServicePanel());
+  $('#new-type').addEventListener('click', () => newTypePanel());
+  $('#new-workflow').addEventListener('click', () => newWorkflowPanel());
   $('#fit').addEventListener('click', fit);
   $('#zoom-in').addEventListener('click', () => zoomAt(window.innerWidth / 2, window.innerHeight / 2, 1.25));
   $('#zoom-out').addEventListener('click', () => zoomAt(window.innerWidth / 2, window.innerHeight / 2, 0.8));
@@ -1296,6 +1300,135 @@ function renameRow(node, details) {
 // A whole new service is the one edit that is not a splice: the block has no
 // neighbour to copy from, so it is written in a fixed shape and then judged by
 // the same gate as everything else.
+// A type and a workflow are whole declarations, so the panel is the same shape
+// as the one that adds a service: name, body, create — and the checker has the
+// last word. The two differ only in what a body is.
+function newTypePanel() {
+  declPanel({
+    kind: 'type',
+    heading: 'Add a type',
+    hint: 'appended after the last type — below the module block, above the services that use it.',
+    fields: [
+      { key: 'name', placeholder: 'TicketId' },
+      { key: 'definition', placeholder: '{ id: uuid, title: string }' },
+    ],
+    action: 'create type',
+    submit: (values) => state.backend.addType({ name: values.name, definition: values.definition, env: state.data.env }),
+    created: (body) => 'type:' + body.added.replace(/^type:/, ''),
+  });
+}
+
+function newWorkflowPanel() {
+  declPanel({
+    kind: 'workflow',
+    heading: 'Add a workflow',
+    hint: 'a workflow is what a schedule can attach to: trigger, then steps. This one starts with just the trigger.',
+    fields: [
+      { key: 'name', placeholder: 'Nightly' },
+      { key: 'schedule', placeholder: '0 3 * * *' },
+    ],
+    action: 'create workflow',
+    submit: (values) => state.backend.addWorkflow({ name: values.name, schedule: values.schedule, env: state.data.env }),
+    // The graph calls it wf:, the text calls it workflow: — same node, two names.
+    created: (body) => 'wf:' + body.added.replace(/^workflow:/, ''),
+  });
+}
+
+function declPanel({ kind, heading, hint, fields, action, submit, created }) {
+  state.selected = null;
+  const aside = $('#aside');
+  aside.innerHTML = '';
+
+  const label = document.createElement('div');
+  label.className = 'kind';
+  label.textContent = 'new ' + kind;
+  aside.appendChild(label);
+
+  const title = document.createElement('h2');
+  title.textContent = heading;
+  aside.appendChild(title);
+
+  const where = document.createElement('div');
+  where.className = 'where';
+  where.textContent = hint;
+  aside.appendChild(where);
+
+  const wrap = document.createElement('div');
+  wrap.className = 'add-form';
+  const inputs = new Map();
+  for (const field of fields) {
+    const row = document.createElement('div');
+    row.className = 'row edit wide';
+    const key = document.createElement('span');
+    key.className = 'k';
+    key.textContent = field.key;
+    const value = document.createElement('span');
+    value.className = 'v';
+    const input = document.createElement('input');
+    input.placeholder = field.placeholder ?? '';
+    input.spellcheck = false;
+    input.setAttribute('aria-label', 'new ' + kind + ' ' + field.key);
+    inputs.set(field.key, input);
+    value.appendChild(input);
+    row.appendChild(key);
+    row.appendChild(value);
+    wrap.appendChild(row);
+  }
+
+  const actions = document.createElement('div');
+  actions.className = 'add-actions';
+  const button = document.createElement('button');
+  button.className = 'save';
+  button.type = 'button';
+  button.textContent = action;
+  const note = document.createElement('span');
+  note.className = 'note';
+  actions.appendChild(button);
+  actions.appendChild(note);
+  wrap.appendChild(actions);
+  aside.appendChild(wrap);
+
+  const values = () => Object.fromEntries([...inputs].map(([k, el]) => [k, el.value.trim()]));
+
+  button.addEventListener('click', async () => {
+    const current = values();
+    if (Object.values(current).some((v) => !v)) {
+      note.textContent = 'every field is required';
+      note.className = 'note bad';
+      return;
+    }
+    button.disabled = true;
+    note.className = 'note pending';
+    note.textContent = 'arcod check…';
+    try {
+      const body = await submit(current);
+      if (!body.ok) {
+        note.textContent = body.error || 'rejected';
+        note.className = 'note bad';
+        button.disabled = false;
+        return;
+      }
+      applyPayload(body.payload);
+      const next = created(body);
+      const drawn = state.nodeEls.has(next);
+      if (drawn) select(next, { scroll: false });
+      const fresh = document.querySelector('.add-form .note');
+      if (fresh) {
+        // Types are drawn when something uses them: a brand-new one has no edges
+        // yet, and saying so is better than a picture that looks unchanged.
+        fresh.textContent = drawn ? 'created · check clean' : 'created · check clean · nothing uses it yet, so it is not on the canvas';
+        fresh.className = 'note good';
+      }
+    } catch (error) {
+      note.textContent = 'cannot reach the server: ' + error.message;
+      note.className = 'note bad';
+      button.disabled = false;
+    }
+  });
+
+  inputs.get(fields[0].key)?.focus();
+}
+
 function newServicePanel() {
   state.selected = null;
   const aside = $('#aside');

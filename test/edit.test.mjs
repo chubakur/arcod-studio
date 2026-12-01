@@ -14,6 +14,8 @@ import {
   renameService,
   ruleBody,
   applyRuleBodyEdit,
+  addType,
+  addWorkflow,
   renameType,
   applyTypeEdit,
   deleteOperation,
@@ -725,4 +727,64 @@ test('a comment that mentions the type is not a reference', () => {
   const result = renameType(source, typeAst(source).types[1], 'Ticket', typeAst(source));
   assert.ok(result.text.includes('// Task is the human key'));
   assert.ok(result.text.includes('type Ticket = {'));
+});
+
+// ------------------------------------------------------- types and workflows
+const DECL_SOURCE = [
+  'module m @0.1.0 {',
+  '}',
+  '',
+  'type A = uuid',
+  'type B = { id: A }',
+  '',
+  'error NotFound',
+  '',
+  'service S : http {',
+  '  contract {',
+  '    public op ping() -> A {',
+  '      route: "GET /ping"',
+  '    }',
+  '  }',
+  '}',
+  '',
+].join('\n');
+
+const declAst = () => ({
+  types: [
+    { name: 'A', loc: { offset: DECL_SOURCE.indexOf('type A'), end: DECL_SOURCE.indexOf('type A') + 'type A = uuid'.length } },
+    { name: 'B', loc: { offset: DECL_SOURCE.indexOf('type B'), end: DECL_SOURCE.indexOf('type B') + 'type B = { id: A }'.length } },
+  ],
+  errors: [{ name: 'NotFound' }],
+  enums: [],
+  services: [{ name: 'S' }],
+  workflows: [],
+});
+
+test('a new type lands after the last type, not at the end of the file', () => {
+  const result = addType(DECL_SOURCE, declAst(), 'C', 'int');
+  const lines = result.text.split('\n');
+  assert.equal(lines.indexOf('type C = int'), lines.indexOf('type B = { id: A }') + 1);
+  assert.ok(result.text.indexOf('service S') > result.text.indexOf('type C = int'));
+});
+
+test('a type the module already declares is refused', () => {
+  assert.throws(() => addType(DECL_SOURCE, declAst(), 'A', 'int'), /already declares A/);
+  assert.throws(() => addType(DECL_SOURCE, declAst(), 'S', 'int'), /already declares S/);
+});
+
+test('a type definition is checked before it is written', () => {
+  assert.throws(() => addType(DECL_SOURCE, declAst(), 'C', '!!!'), /type expression/);
+  assert.throws(() => addType(DECL_SOURCE, declAst(), '2x', 'int'), /identifier/);
+});
+
+test('a workflow with a five-field cron is appended', () => {
+  const result = addWorkflow(DECL_SOURCE, declAst(), 'Nightly', '0 3 * * *');
+  assert.ok(result.text.includes('workflow Nightly {'));
+  assert.ok(result.text.includes('trigger cron("0 3 * * *")'));
+  assert.ok(result.text.trimEnd().endsWith('}'));
+});
+
+test('a cron that is not five fields is refused', () => {
+  assert.throws(() => addWorkflow(DECL_SOURCE, declAst(), 'Nightly', 'every hour'), /five fields/);
+  assert.throws(() => addWorkflow(DECL_SOURCE, declAst(), 'Nightly', ''), /five fields/);
 });

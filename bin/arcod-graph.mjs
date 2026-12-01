@@ -14,6 +14,8 @@ import { renderSvg } from '../src/svg.mjs';
 import {
   addOperation,
   addRule,
+  addType,
+  addWorkflow,
   applyClauseEdit,
   applyOnErrorEdit,
   applyRuleBodyEdit,
@@ -171,7 +173,10 @@ if (flags.env !== 'all' && !environments.includes(flags.env)) {
   );
 }
 
-const fileText = (() => {
+// The text behind the AST. It is re-read after every accepted edit: the source
+// excerpt in the inspector and the projection that swallows invariant bodies
+// both read it, and a stale copy would show the file before the edit.
+let fileText = (() => {
   try {
     return readFileSync(specPath, 'utf8');
   } catch {
@@ -375,7 +380,7 @@ async function handleEdit(request) {
     if (!handlerEdit.changed) {
       return { status: 200, body: { ok: true, changed: false, payload: payloadFor(wantedOnErrorEnv) } };
     }
-    const handlerResult = commit(source, file, handlerEdit.text, wantedOnErrorEnv, 'on error ' + request.error);
+    const handlerResult = commit(source, file, handlerEdit.text, wantedOnErrorEnv, 'on error ' + request.error, refsOf(request));
     if (handlerResult.body.ok) {
       handlerResult.body.before = handlerEdit.before;
       handlerResult.body.after = handlerEdit.after;
@@ -400,7 +405,7 @@ async function handleEdit(request) {
     if (!clauseEdit.changed) {
       return { status: 200, body: { ok: true, changed: false, payload: payloadFor(wantedClause) } };
     }
-    const clauseResult = commit(source, file, clauseEdit.text, wantedClause, field + ': ' + clauseEdit.after);
+    const clauseResult = commit(source, file, clauseEdit.text, wantedClause, field + ': ' + clauseEdit.after, refsOf(request));
     if (clauseResult.body.ok) {
       clauseResult.body.before = clauseEdit.before;
       clauseResult.body.after = clauseEdit.after;
@@ -422,7 +427,7 @@ async function handleEdit(request) {
     return { status: 200, body: { ok: true, changed: false, payload: payloadFor(wanted) } };
   }
 
-  const result = commit(source, file, spliceModule(source, member.loc, edited.text), wanted, field + ': ' + value);
+  const result = commit(source, file, spliceModule(source, member.loc, edited.text), wanted, field + ': ' + value, refsOf(request));
   if (result.body.ok) {
     result.body.before = edited.before;
     result.body.after = edited.after;
@@ -433,7 +438,11 @@ async function handleEdit(request) {
 // One transaction for every write: put the new bytes in place, ask the compiler,
 // put the old bytes back if it says no. No endpoint gets its own idea of when a
 // file is good enough to keep.
-function commit(source, file, next, wanted, label) {
+// The reference layer is a view choice, but the answer to a mutation is a whole
+// payload: it has to come back with the layer the canvas is showing.
+const refsOf = (request) => (request?.refs === 'all' ? true : request?.refs === 'off' ? false : flags.refs);
+
+function commit(source, file, next, wanted, label, refs = flags.refs) {
   writeAtomic(file, next);
   const diagnostics = runCheck();
   const errors = diagnostics.filter((d) => d.severity === 'error');
@@ -451,6 +460,7 @@ function commit(source, file, next, wanted, label) {
   }
   try {
     ast = compileAst();
+    fileText = next;
     cache.clear();
   } catch (error) {
     writeAtomic(file, source);
@@ -460,7 +470,7 @@ function commit(source, file, next, wanted, label) {
     };
   }
   lastTransaction = { file, previous: source, label: label ?? null };
-  return { status: 200, body: { ok: true, changed: true, diagnostics, payload: payloadFor(wanted), undo: undoState() } };
+  return { status: 200, body: { ok: true, changed: true, diagnostics, payload: payloadFor(wanted, refs), undo: undoState() } };
 }
 
 function undoState() {
@@ -497,7 +507,7 @@ async function handleUndo(request) {
       changed: true,
       undone: label,
       diagnostics,
-      payload: payloadFor(wantedEnv(request?.env)),
+      payload: payloadFor(wantedEnv(request?.env), refsOf(request)),
       undo: undoState(),
     },
   };
@@ -525,7 +535,7 @@ async function handleAddOp(request) {
     return { status: 400, body: { ok: false, error: error.message } };
   }
 
-  const result = commit(source, file, addition.text, wantedEnv(env), 'add ' + (request.name ?? 'operation'));
+  const result = commit(source, file, addition.text, wantedEnv(env), 'add ' + (request.name ?? 'operation'), refsOf(request));
   if (result.body.ok) result.body.added = addition.added;
   return result;
 }
@@ -553,7 +563,7 @@ async function handleDeleteOp(request) {
     return { status: 400, body: { ok: false, error: error.message } };
   }
 
-  const result = commit(source, file, removal.text, wantedEnv(request?.env), 'delete ' + request.nodeId);
+  const result = commit(source, file, removal.text, wantedEnv(request?.env), 'delete ' + request.nodeId, refsOf(request));
   if (result.body.ok) result.body.removed = request.nodeId;
   return result;
 }
@@ -589,7 +599,7 @@ async function handleRename(request) {
     if (!typeRename.changed) {
       return { status: 200, body: { ok: true, changed: false, payload: payloadFor(wantedEnv(request?.env)) } };
     }
-    const typeResult = commit(source, file, typeRename.text, wantedEnv(request?.env), 'rename type to ' + typeRename.to);
+    const typeResult = commit(source, file, typeRename.text, wantedEnv(request?.env), 'rename type to ' + typeRename.to, refsOf(request));
     if (typeResult.body.ok) {
       typeResult.body.renamed = {
         from: request.nodeId,
@@ -612,7 +622,7 @@ async function handleRename(request) {
     if (!serviceRename.changed) {
       return { status: 200, body: { ok: true, changed: false, payload: payloadFor(wantedEnv(request?.env)) } };
     }
-    const serviceResult = commit(source, file, serviceRename.text, wantedEnv(request?.env), 'rename service to ' + serviceRename.to);
+    const serviceResult = commit(source, file, serviceRename.text, wantedEnv(request?.env), 'rename service to ' + serviceRename.to, refsOf(request));
     if (serviceResult.body.ok) {
       serviceResult.body.renamed = {
         from: request.nodeId,
@@ -639,7 +649,7 @@ async function handleRename(request) {
     return { status: 200, body: { ok: true, changed: false, payload: payloadFor(wantedEnv(request?.env)) } };
   }
 
-  const result = commit(source, file, renamed.text, wantedEnv(request?.env), 'rename to ' + renamed.to);
+  const result = commit(source, file, renamed.text, wantedEnv(request?.env), 'rename to ' + renamed.to, refsOf(request));
   if (result.body.ok) {
     result.body.renamed = { from: request.nodeId, to: parsed.kind + ':' + parsed.service + '.' + renamed.to };
   }
@@ -661,7 +671,7 @@ async function handleAddService(request) {
   } catch (error) {
     return { status: 400, body: { ok: false, error: error.message } };
   }
-  const result = commit(source, file, addition.text, wantedEnv(request?.env));
+  const result = commit(source, file, addition.text, wantedEnv(request?.env), 'add service ' + (request?.name ?? ''), refsOf(request));
   if (result.body.ok) result.body.added = addition.added;
   return result;
 }
@@ -694,7 +704,7 @@ async function handleEditType(request) {
   if (!edited.changed) {
     return { status: 200, body: { ok: true, changed: false, payload: payloadFor(wanted) } };
   }
-  const result = commit(source, file, edited.text, wanted, 'type ' + (value ?? '').slice(0, 40));
+  const result = commit(source, file, edited.text, wanted, 'type ' + (value ?? '').slice(0, 40), refsOf(request));
   if (result.body.ok) {
     result.body.before = edited.before;
     result.body.after = edited.after;
@@ -725,7 +735,7 @@ async function handleAddRule(request) {
   } catch (error) {
     return { status: 400, body: { ok: false, error: error.message } };
   }
-  const result = commit(source, file, addition.text, wantedEnv(env), 'add rule ' + addition.added);
+  const result = commit(source, file, addition.text, wantedEnv(env), 'add rule ' + addition.added, refsOf(request));
   if (result.body.ok) result.body.added = addition.added;
   return result;
 }
@@ -751,8 +761,48 @@ async function handleDeleteRule(request) {
   } catch (error) {
     return { status: 400, body: { ok: false, error: error.message } };
   }
-  const result = commit(source, file, removal.text, wantedEnv(env), 'remove rule ' + removal.removed);
+  const result = commit(source, file, removal.text, wantedEnv(env), 'remove rule ' + removal.removed, refsOf(request));
   if (result.body.ok) result.body.removed = removal.removed;
+  return result;
+}
+
+async function handleAddType(request) {
+  let fresh;
+  try {
+    fresh = compileAst();
+  } catch (error) {
+    return { status: 500, body: { ok: false, error: 'compiler failed: ' + error.message } };
+  }
+  const file = resolveSpecPath(fresh);
+  const source = readFileSync(file, 'utf8');
+  let addition;
+  try {
+    addition = addType(source, fresh, request?.name, request?.definition);
+  } catch (error) {
+    return { status: 400, body: { ok: false, error: error.message } };
+  }
+  const result = commit(source, file, addition.text, wantedEnv(request?.env), 'add type ' + request?.name, refsOf(request));
+  if (result.body.ok) result.body.added = addition.added;
+  return result;
+}
+
+async function handleAddWorkflow(request) {
+  let fresh;
+  try {
+    fresh = compileAst();
+  } catch (error) {
+    return { status: 500, body: { ok: false, error: 'compiler failed: ' + error.message } };
+  }
+  const file = resolveSpecPath(fresh);
+  const source = readFileSync(file, 'utf8');
+  let addition;
+  try {
+    addition = addWorkflow(source, fresh, request?.name, request?.schedule);
+  } catch (error) {
+    return { status: 400, body: { ok: false, error: error.message } };
+  }
+  const result = commit(source, file, addition.text, wantedEnv(request?.env), 'add workflow ' + request?.name, refsOf(request));
+  if (result.body.ok) result.body.added = addition.added;
   return result;
 }
 
@@ -785,7 +835,7 @@ async function handleEditRule(request) {
   if (!edited.changed) {
     return { status: 200, body: { ok: true, changed: false, payload: payloadFor(wantedEnv(env)) } };
   }
-  const result = commit(source, file, edited.text, wantedEnv(env), 'edit ' + (rule ?? field));
+  const result = commit(source, file, edited.text, wantedEnv(env), 'edit ' + (rule ?? field), refsOf(request));
   if (result.body.ok) {
     result.body.before = edited.before;
     result.body.after = edited.after;
@@ -829,6 +879,8 @@ if (flags.serve) {
           else if (url.pathname === '/api/delete-rule') result = await handleDeleteRule(body);
           else if (url.pathname === '/api/edit-rule') result = await handleEditRule(body);
           else if (url.pathname === '/api/undo') result = await handleUndo(body);
+          else if (url.pathname === '/api/add-type') result = await handleAddType(body);
+          else if (url.pathname === '/api/add-workflow') result = await handleAddWorkflow(body);
           else result = { status: 404, body: { ok: false, error: 'unknown endpoint: ' + url.pathname } };
         } catch (error) {
           result = { status: 400, body: { ok: false, error: error.message } };

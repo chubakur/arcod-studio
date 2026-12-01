@@ -67,13 +67,15 @@ Both are removable but not rewritable, which is half a feature.
 - comments are not rewritten — a rename that would have to touch a comment is
   refused with the line number.
 
-## E6 · Add a type, add a job — `todo`
+## E6 · Add a type, add a workflow — `done`
 
 The canvas can add operations, services and rules; model types and jobs still
 come from the editor.
 
 - `type X = { ... }` inserted after the last type of the module;
-- `job name { schedule: ... }` inserted after the last operation of the service;
+- a job is not offered: it needs a queue alias or a saga, and the form cannot
+  invent which one. A workflow with a cron trigger is what a schedule attaches to
+  in v0.1, so that is what the second form creates;
 - both go through the same transaction as everything else: one insert, checked,
   reverted on failure.
 

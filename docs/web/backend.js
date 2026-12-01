@@ -5,7 +5,7 @@
 
 export async function createBackend(options = {}) {
   if (typeof window !== 'undefined' && window.ARCOD_STATIC) {
-    const { createStaticBackend } = await import('./static-backend.mjs?v=296a0053');
+    const { createStaticBackend } = await import('./static-backend.mjs?v=b8b45a37');
     const source = options.source ?? window.ARCOD_SOURCE ?? (await fetchSource(options.spec ?? 'specs/tasks.arc'));
     const backend = createStaticBackend({ source, name: options.name ?? window.ARCOD_NAME ?? 'main.arc' });
     return backend;
@@ -20,11 +20,16 @@ async function fetchSource(path) {
 }
 
 function createServerBackend() {
+  // Every mutation carries the reference layer the canvas is showing: the answer
+  // is a whole payload, and a type created in a session with the layer on would
+  // otherwise come back into a picture that cannot draw it.
   const post = async (path, body) => {
+    const refs = typeof window !== 'undefined' && window.ARCOD_REFS;
+    const payload = refs == null ? body : { refs: refs ? 'all' : 'off', ...body };
     const res = await fetch(path, {
       method: 'POST',
       headers: { 'content-type': 'application/json' },
-      body: JSON.stringify(body),
+      body: JSON.stringify(payload),
     });
     return res.json();
   };
@@ -60,5 +65,7 @@ function createServerBackend() {
     deleteRule: (request) => post('api/delete-rule', request),
     editRule: (request) => post('api/edit-rule', request),
     undo: (request) => post('api/undo', request),
+    addType: (request) => post('api/add-type', request),
+    addWorkflow: (request) => post('api/add-workflow', request),
   };
 }

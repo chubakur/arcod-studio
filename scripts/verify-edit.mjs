@@ -254,6 +254,29 @@ try {
   const backSvc = await post2('/api/rename', { nodeId: 'svc:' + svcNode.label + 'Api', name: svcNode.label });
   check('renaming it back restores the file', backSvc.status === 200 && readFileSync(specFile, 'utf8') === beforeSvc);
 
+  // ---- a type and a workflow are whole declarations, so they are inserts
+  const addedType = await post2('/api/add-type', { name: 'TicketId', definition: 'uuid' });
+  const withNewType = readFileSync(specFile, 'utf8');
+  check('a type can be created', addedType.status === 200 && addedType.body.ok === true, addedType.body.error);
+  check('it lands above the services', withNewType.indexOf('type TicketId') < withNewType.indexOf('service TaskBoard'));
+  check('the file still checks clean with the new type', checkClean());
+  check(
+    'a type that already exists is refused',
+    (await post2('/api/add-type', { name: 'Task', definition: 'string' })).status === 400,
+  );
+  check(
+    'a nonsense definition is refused',
+    (await post2('/api/add-type', { name: 'Weird', definition: '!!!' })).status === 400,
+  );
+  const addedWorkflow = await post2('/api/add-workflow', { name: 'Nightly', schedule: '0 3 * * *' });
+  check('a workflow can be created', addedWorkflow.status === 200 && addedWorkflow.body.ok === true, addedWorkflow.body.error);
+  check('it carries a cron trigger', readFileSync(specFile, 'utf8').includes('trigger cron("0 3 * * *")'));
+  check(
+    'a cron that is not five fields is refused',
+    (await post2('/api/add-workflow', { name: 'Hourly', schedule: 'every hour' })).status === 400,
+  );
+  check('the file still checks clean with the workflow', checkClean());
+
   // ---- a type rename is collected from the AST, not from a regex over the text
   // Task is the one with a rule that names it: `unique Task.title`.
   const renamingType = graph.nodes.find((n) => n.id === 'type:Task');
