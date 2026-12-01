@@ -216,6 +216,7 @@ function applyPayload(data) {
 
   legend();
   watchForDiskChanges();
+  showSamplePicker(data);
   paint();
   repaintCounts();
 
@@ -419,6 +420,49 @@ function wire() {
     const node = new URLSearchParams(location.hash.slice(1)).get('n');
     if (node) select(node, { scroll: false });
   });
+}
+
+// A server started with --samples has more than one spec behind it: the header
+// offers them, and switching is one call — same process, same edit loop, another
+// directory. The static build has its own picker over the bundled files.
+function showSamplePicker(data) {
+  const select = document.getElementById('sample');
+  if (!select || state.backend?.mode !== 'server') return;
+  const samples = data?.samples;
+  if (!Array.isArray(samples) || samples.length === 0) {
+    select.parentElement.style.display = 'none';
+    return;
+  }
+  if (select.dataset.filled !== 'server') {
+    select.innerHTML = '';
+    for (const sample of samples) {
+      const option = document.createElement('option');
+      option.value = sample.id;
+      option.textContent = sample.name;
+      select.appendChild(option);
+    }
+    select.dataset.filled = 'server';
+    select.parentElement.style.display = '';
+    select.addEventListener('change', async () => {
+      const id = select.value;
+      select.disabled = true;
+      try {
+        const body = await state.backend.openSample({ id, env: state.data.env });
+        if (!body.ok) {
+          banner('Cannot open ' + id + ': ' + (body.error ?? 'rejected'));
+          return;
+        }
+        clearSelection();
+        applyPayload(body.payload);
+        fit();
+      } catch (error) {
+        banner('Cannot open ' + id + ': ' + error.message);
+      } finally {
+        select.disabled = false;
+      }
+    });
+  }
+  if (data.sample) select.value = data.sample;
 }
 
 function syncQuery() {

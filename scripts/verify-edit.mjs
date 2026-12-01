@@ -294,6 +294,53 @@ try {
   const backType = await post2('/api/rename', { nodeId: 'type:Ticket', name: renamingType.label });
   check('renaming the type back restores the file', backType.status === 200 && readFileSync(specFile, 'utf8') === beforeTypeRename);
 
+  // ---- a directory of specs: one server, the picker in the header
+  {
+    const samplesRoot = resolve(ROOT, '..', 'arcod', 'examples');
+    const samplesPort = PORT + 600;
+    const samplesBase = 'http://127.0.0.1:' + samplesPort;
+    const samplesChild = spawn(
+      process.execPath,
+      [CLI, join(samplesRoot, 'tasks'), '--serve', String(samplesPort), '--samples', samplesRoot],
+      { stdio: 'ignore' },
+    );
+    try {
+      for (let i = 0; i < 60; i += 1) {
+        try {
+          if ((await fetch(samplesBase + '/graph.json')).ok) break;
+        } catch {
+          /* not up yet */
+        }
+        await new Promise((r) => setTimeout(r, 150));
+      }
+      const postAt = async (path, payload) => {
+        const res = await fetch(samplesBase + path, {
+          method: 'POST',
+          headers: { 'content-type': 'application/json' },
+          body: JSON.stringify(payload),
+        });
+        return { status: res.status, body: await res.json() };
+      };
+      const listed = await (await fetch(samplesBase + '/graph.json')).json();
+      check('the server lists the specs it can open', Array.isArray(listed.samples) && listed.samples.length > 1, String(listed.samples?.length));
+      check('it says which one is open', listed.sample === 'tasks', String(listed.sample));
+      const other = listed.samples.find((s) => s.id !== 'tasks');
+      const opened = await postAt('/api/open-sample', { id: other.id });
+      check('a sample can be opened', opened.status === 200 && opened.body.ok === true, opened.body.error);
+      check('the picture is the other module', opened.body.payload?.sample === other.id);
+      check(
+    'a path that is not a sample is refused',
+    (await postAt('/api/open-sample', { id: '../etc' })).status === 400,
+      );
+      const back = await postAt('/api/open-sample', { id: 'tasks' });
+      check('and the first one can be opened again', back.status === 200 && back.body.payload?.sample === 'tasks');
+    } catch (error) {
+      check('samples harness', false, error.message);
+    } finally {
+      samplesChild.kill('SIGTERM');
+    }
+  }
+
   // ---- watch mode: a save in an editor is the same event as an edit
   {
     const watchDir = mkdtempSync(join(tmpdir(), 'arcod-studio-watch-'));

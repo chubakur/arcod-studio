@@ -1,4 +1,4 @@
-import { createHash } from './shim/crypto.js?v=d81d09b2';
+import { createHash } from './shim/crypto.js?v=caf5b169';
 export function buildPlan(mod) {
     const tasks = [];
     let seq = 1;

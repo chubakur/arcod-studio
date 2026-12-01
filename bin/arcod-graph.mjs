@@ -6,7 +6,7 @@
 import { spawnSync } from 'node:child_process';
 import { createServer } from 'node:http';
 import { watch } from 'node:fs';
-import { existsSync, readFileSync, writeFileSync, renameSync, statSync } from 'node:fs';
+import { existsSync, readdirSync, readFileSync, writeFileSync, renameSync, statSync } from 'node:fs';
 import { dirname, extname, isAbsolute, join, resolve, sep } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { buildGraph } from '../src/graph.mjs';
@@ -45,6 +45,7 @@ Options
   --serve [port]    serve the viewer on http://localhost:<port> (default 8177)
   --env <name>      project one environment's providers (default: all)
   --watch           with --serve: re-read the spec when the file changes
+  --samples <dir>   with --serve: offer the specs in this directory in the header
   --refs            also draw capabilities, providers and types (default: off)
   --stdout          print the graph JSON instead of writing it
   --check           pass --check to the compiler (default: on)
@@ -54,7 +55,7 @@ ARCOD_BIN, or on PATH.
 `;
 
 const argv = process.argv.slice(2);
-const flags = { out: 'graph.json', svg: null, serve: null, stdout: false, check: true, env: 'all', refs: 'auto', watch: false };
+const flags = { out: 'graph.json', svg: null, serve: null, stdout: false, check: true, env: 'all', refs: 'auto', watch: false, samples: null };
 let spec = null;
 
 for (let i = 0; i < argv.length; i += 1) {
@@ -84,6 +85,10 @@ for (let i = 0; i < argv.length; i += 1) {
     flags.env = argv[++i];
   } else if (arg.startsWith('--env=')) {
     flags.env = arg.slice(6);
+  } else if (arg === '--samples') {
+    flags.samples = argv[++i];
+  } else if (arg.startsWith('--samples=')) {
+    flags.samples = arg.slice(10);
   } else if (arg === '--watch') {
     flags.watch = true;
   } else if (arg === '--refs') {
@@ -165,9 +170,9 @@ function resolveSpecPath(current) {
   return resolve(spec);
 }
 
-const specPath = resolveSpecPath(ast);
+let specPath = resolveSpecPath(ast);
 
-const environments = (ast.environments ?? []).map((env) => env.name);
+let environments = (ast.environments ?? []).map((env) => env.name);
 if (flags.env !== 'all' && !environments.includes(flags.env)) {
   fail(
     'no environment "' +
@@ -182,6 +187,47 @@ if (flags.env !== 'all' && !environments.includes(flags.env)) {
 // both read it, and a stale copy would show the file before the edit.
 // Bumped whenever the spec is re-read from disk, by an edit or by the watcher.
 let version = 0;
+
+// A directory of specs, each one a subdirectory with a main.arc. The picker is a
+// reader of that layout, not a second index: nothing is cached, nothing is
+// assumed, and a directory that is not a spec simply does not appear.
+function sampleList() {
+  if (!flags.samples) return null;
+  try {
+    const root = resolve(flags.samples);
+    return readdirSync(root)
+      .filter((name) => existsSync(join(root, name, 'main.arc')))
+      .sort()
+      .map((name) => ({ id: name, name }));
+  } catch {
+    return [];
+  }
+}
+
+function sampleId() {
+  if (!flags.samples) return null;
+  const root = resolve(flags.samples);
+  const parent = dirname(specPath);
+  return parent.startsWith(root + sep) ? parent.slice(root.length + 1) : null;
+}
+
+// Switching specs keeps one process: the same edit loop, the same file gate, just
+// a different directory. Everything derived from the AST is recomputed here.
+function openSample(id) {
+  if (!flags.samples) throw new Error('this server was started without --samples');
+  const root = resolve(flags.samples);
+  const dir = join(root, String(id ?? ''));
+  if (!dir.startsWith(root + sep) || !existsSync(join(dir, 'main.arc'))) {
+    throw new Error('no such sample: ' + id);
+  }
+  spec = dir;
+  ast = compileAst();
+  specPath = resolveSpecPath(ast);
+  environments = (ast.environments ?? []).map((env) => env.name);
+  fileText = readFileSync(specPath, 'utf8');
+  version += 1;
+  cache.clear();
+}
 
 let fileText = (() => {
   try {
@@ -222,6 +268,8 @@ function makePayload(env, refs) {
     // somebody else may be writing the file, and redraws only on a real change.
     watch: flags.watch,
     version: version,
+    sample: sampleId(),
+    samples: sampleList(),
     files: [{ path: specPath, text: fileText }],
   };
 }
@@ -778,6 +826,17 @@ async function handleDeleteRule(request) {
   return result;
 }
 
+async function handleOpenSample(request) {
+  try {
+    openSample(request?.id);
+  } catch (error) {
+    return { status: 400, body: { ok: false, error: error.message } };
+  }
+  // A switch is not an edit: the undo step belongs to the file it was made in.
+  lastTransaction = null;
+  return { status: 200, body: { ok: true, changed: true, payload: payloadFor(wantedEnv(request?.env), refsOf(request)) } };
+}
+
 async function handleAddType(request) {
   let fresh;
   try {
@@ -926,6 +985,7 @@ if (flags.serve) {
           else if (url.pathname === '/api/delete-rule') result = await handleDeleteRule(body);
           else if (url.pathname === '/api/edit-rule') result = await handleEditRule(body);
           else if (url.pathname === '/api/undo') result = await handleUndo(body);
+          else if (url.pathname === '/api/open-sample') result = await handleOpenSample(body);
           else if (url.pathname === '/api/add-type') result = await handleAddType(body);
           else if (url.pathname === '/api/add-workflow') result = await handleAddWorkflow(body);
           else result = { status: 404, body: { ok: false, error: 'unknown endpoint: ' + url.pathname } };

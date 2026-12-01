@@ -270,6 +270,19 @@ block that spans lines is refused: with no reliable end there is nothing honest
 to splice.
 A half-editable inspector that quietly drops a clause is worse than a viewer.
 
+## A directory of specs
+
+`--samples <dir>` turns the header's `spec` picker on: every subdirectory with a
+`main.arc` becomes an option, and choosing one re-reads the AST in the same
+process — same edit loop, same gate, another directory. A path that is not a
+sample is refused (`../etc` never leaves the root), and the undo step is dropped
+on a switch, because it belonged to the other file.
+
+```bash
+node bin/arcod-graph.mjs ~/projects/arcod-samples/060-trip-orchestrator \
+  --serve 8177 --samples ~/projects/arcod-samples
+```
+
 ## Watch mode
 
 `--watch` with `--serve` re-reads the spec when the file changes on disk: a save

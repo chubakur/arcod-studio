@@ -5,7 +5,7 @@
 // commented element turns its block multi-line). A comment that trails code on
 // the same line stays on that line: it is re-attached to the deepest node that
 // starts there, so the printed form re-parses to the same attachment.
-import { parse } from './parser.js?v=d81d09b2';
+import { parse } from './parser.js?v=caf5b169';
 // ---------------- string helpers ----------------
 function quoteStr(s) {
     let out = '"';

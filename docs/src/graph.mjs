@@ -1,4 +1,4 @@
-import { ruleBody } from './edit.mjs?v=d81d09b2';
+import { ruleBody } from './edit.mjs?v=caf5b169';
 
 // AST -> graph model. The .arc text stays the source of truth: this module only
 // projects the canonical AST into nodes/edges for the visual canvas. No state of

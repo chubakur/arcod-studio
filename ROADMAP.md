@@ -96,7 +96,7 @@ One step, not a history: the previous bytes of the last transaction.
 - `Enter` selects the first match and centres it;
 - `Esc` clears the filter and leaves the selection alone.
 
-## E9 · Sample picker — `todo`
+## E9 · Sample picker — `done`
 
 One server over `arcod-samples`, a drop-down in the header, the same edit loop.
 
@@ -106,10 +106,22 @@ One server over `arcod-samples`, a drop-down in the header, the same edit loop.
   server;
 - an edit from the canvas does not trigger a second read that would fight it.
 
-## E11 · Multi-file specs — `todo`
+## E11 · Multi-file specs — `blocked on the compiler`
 
-Today the studio edits `main.arc`. A spec that spreads services over several
-files is shown but not editable, which is the same half-feature as E4.
+Not a canvas problem: the compiler reads one file. `use module other @0.1.0` is
+parsed as a declared dependency, but `arcod ast` only ever compiles `main.arc`,
+so a service written in `other.arc` is not in the AST at all. Verified:
+
+```
+$ arcod ast /tmp/multi --json     # main.arc uses module other; other.arc has a service
+{ "kind": "module", "name": "main", ..., "uses": [{ "what": "module", "name": "other" }] }
+$ arcod check /tmp/multi
+ok — /tmp/multi/main.arc is clean
+```
+
+Until the loader exists there is nothing for the editor to splice, and inventing
+a second file would be inventing the language. Revisit when `arcod` resolves a
+module to another file.
 
 ---
 
