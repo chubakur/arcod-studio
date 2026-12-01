@@ -492,6 +492,53 @@ export function addRule(source, service, rule) {
   return { text: before + indent + text + '\n' + source.slice(lineStart), added: text };
 }
 
+// Deleting is the mirror of adding: remove the rule's own line, including its
+// newline, so "add then delete" restores the file byte for byte.
+//
+// The line is found by identity, not by whole-line equality: an `invariant` reads
+// in the canvas as its name ("read.at_most_once") while the source says
+// `invariant read.at_most_once: once(read, by: id, else: Gone)`. Matching on the
+// keyword plus the name is what makes both shapes deletable, and it still has to
+// match exactly one line — two candidates means the wrong line, so we refuse.
+function ruleLabel(rule) {
+  return rule.path ? (rule.kind ? rule.kind + ' ' : '') + rule.path : (rule.name ?? rule.kind);
+}
+
+export function deleteRule(source, service, label) {
+  const text = String(label ?? '').trim();
+  if (!text) throw new Error('which rule?');
+  const block = findBlock(source, service, 'rules');
+  if (!block) throw new Error('this service has no rules block');
+
+  const wanted = (service.rules ?? []).filter((r) => ruleLabel(r) === text);
+  if (wanted.length === 0) throw new Error('this service has no rule "' + text + '"');
+  if (wanted.length > 1) throw new Error('two rules read as "' + text + '" — remove one in your editor');
+  const rule = wanted[0];
+  const needle = rule.path ?? rule.name ?? rule.kind;
+
+  const lines = [];
+  let offset = source.indexOf('\n', block.open) + 1;
+  while (offset < block.close) {
+    const newline = source.indexOf('\n', offset);
+    const end = newline === -1 || newline > block.close ? block.close : newline;
+    lines.push({ offset, end, text: source.slice(offset, end) });
+    if (end >= block.close) break;
+    offset = end + 1;
+  }
+  const hits = lines.filter((line) => {
+    const trimmed = line.text.trim();
+    return trimmed.startsWith(rule.kind + ' ') && trimmed.includes(needle);
+  });
+  if (hits.length === 0) {
+    throw new Error('could not find "' + text + '" on one line of rules { } — edit it in your editor');
+  }
+  if (hits.length > 1) throw new Error('"' + text + '" matches more than one line — edit it in your editor');
+  const line = hits[0];
+  const cut = source.slice(line.offset, line.end).replace(/\r$/, '');
+  const removeEnd = source[line.end] === '\n' ? line.end + 1 : line.end;
+  return { text: source.slice(0, line.offset) + source.slice(removeEnd), removed: cut.trim() };
+}
+
 // --------------------------------------------------------------- expressions
 // `pre:` and `post:` are the one clause whose value is an expression, not a
 // name list. The compiler gives that expression its own range, so the splice is

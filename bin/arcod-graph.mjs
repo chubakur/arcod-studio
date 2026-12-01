@@ -15,6 +15,7 @@ import {
   addOperation,
   addRule,
   applyClauseEdit,
+  deleteRule,
   addService,
   applyTypeEdit,
   applyEdit,
@@ -596,6 +597,32 @@ async function handleAddRule(request) {
   return result;
 }
 
+async function handleDeleteRule(request) {
+  const { serviceName, rule, env } = request ?? {};
+  if (!serviceName) return { status: 400, body: { ok: false, error: 'serviceName is required' } };
+
+  let fresh;
+  try {
+    fresh = compileAst();
+  } catch (error) {
+    return { status: 500, body: { ok: false, error: 'compiler failed: ' + error.message } };
+  }
+  const service = (fresh.services ?? []).find((s) => s.name === serviceName);
+  if (!service) return { status: 404, body: { ok: false, error: 'no such service: ' + serviceName } };
+
+  const file = resolveSpecPath(fresh);
+  const source = readFileSync(file, 'utf8');
+  let removal;
+  try {
+    removal = deleteRule(source, service, rule);
+  } catch (error) {
+    return { status: 400, body: { ok: false, error: error.message } };
+  }
+  const result = commit(source, file, removal.text, wantedEnv(env));
+  if (result.body.ok) result.body.removed = removal.removed;
+  return result;
+}
+
 function wantedEnv(env) {
   return env && env !== 'all' && environments.includes(env) ? env : 'all';
 }
@@ -629,6 +656,7 @@ if (flags.serve) {
           else if (url.pathname === '/api/add-service') result = await handleAddService(body);
           else if (url.pathname === '/api/edit-type') result = await handleEditType(body);
           else if (url.pathname === '/api/add-rule') result = await handleAddRule(body);
+          else if (url.pathname === '/api/delete-rule') result = await handleDeleteRule(body);
           else result = { status: 404, body: { ok: false, error: 'unknown endpoint: ' + url.pathname } };
         } catch (error) {
           result = { status: 400, body: { ok: false, error: error.message } };

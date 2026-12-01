@@ -3,7 +3,7 @@
 // a real server, a real file, a real `arcod check`. Unit tests prove the splice;
 // this proves nothing reaches disk that the compiler has not accepted.
 
-import { spawn } from 'node:child_process';
+import { execFileSync, spawn } from 'node:child_process';
 import { cpSync, mkdtempSync, readFileSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { dirname, join, resolve } from 'node:path';
@@ -41,6 +41,17 @@ async function waitForServer(timeoutMs = 15000) {
 
 async function post(body) {
   return post2('/api/edit', body);
+}
+
+// The same check the server gates on, run from the outside: a removal that no
+// longer compiles would be caught here even if the server's gate had a hole.
+function checkClean() {
+  try {
+    execFileSync(process.execPath, [join(resolve(ROOT, '..', 'arcod'), 'bin', 'arcod.mjs'), 'check', specFile], { stdio: 'ignore' });
+    return true;
+  } catch {
+    return false;
+  }
 }
 
 async function post2(path, body) {
@@ -209,6 +220,36 @@ try {
   check(
     'a pre clause that is not there cannot be invented',
     (await post2('/api/edit', { nodeId: guard.id, field: 'pre', value: 'x != null' })).status === 400,
+  );
+
+  // ---- rules are removed line by line, and the file comes back untouched
+  const ruleService = graph.nodes.find((n) => n.kind === 'service' && n.details?.rules?.length);
+  const serviceName = ruleService.id.replace(/^svc:/, '');
+  const beforeRule = readFileSync(specFile, 'utf8');
+  const addedIndex = await post2('/api/add-rule', { serviceName, rule: 'index Task.dueAt' });
+  check('a rule can be added', addedIndex.status === 200 && addedIndex.body.ok === true, addedIndex.body.error);
+  const droppedNew = await post2('/api/delete-rule', { serviceName, rule: 'index Task.dueAt' });
+  check('the rule just added can be removed again', droppedNew.status === 200 && droppedNew.body.removed === 'index Task.dueAt', droppedNew.body.error);
+  check('add then remove restores the file byte for byte', readFileSync(specFile, 'utf8') === beforeRule);
+
+  const droppedRule = await post2('/api/delete-rule', { serviceName, rule: ruleService.details.rules[0] });
+  const afterRule = readFileSync(specFile, 'utf8');
+  check('an existing rule can be removed', droppedRule.status === 200 && droppedRule.body.ok === true, droppedRule.body.error);
+  check(
+    'removing it drops exactly its own line',
+    afterRule === beforeRule.split('\n').filter((line) => line.trim() !== droppedRule.body.removed).join('\n'),
+  );
+  check('the file still checks clean after the removal', checkClean());
+  check(
+    'removing a rule that is not there is refused',
+    (await post2('/api/delete-rule', { serviceName, rule: 'unique Nope.nope' })).status === 400,
+  );
+  const putBack = await post2('/api/add-rule', { serviceName, rule: droppedRule.body.removed });
+  // add-rule appends at the end of the block, so the line order may differ from
+  // the original: what must hold is that the rule is back and the file compiles.
+  check(
+    'the removed rule can be put back',
+    putBack.status === 200 && checkClean() && readFileSync(specFile, 'utf8').includes(droppedRule.body.removed),
   );
 } catch (error) {
   check('harness', false, error.message);

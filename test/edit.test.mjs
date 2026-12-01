@@ -9,6 +9,7 @@ import {
   addRule,
   addService,
   applyClauseEdit,
+  deleteRule,
   applyTypeEdit,
   deleteOperation,
   renameOperation,
@@ -404,4 +405,82 @@ test('editing an expression is no-op when the text is the same', () => {
 
 test('applyEdit refuses an expression clause: the range would be wrong', () => {
   assert.throws(() => applyEdit('  pre: x != null\n', 'pre', 'y'), /use applyClauseEdit/);
+});
+
+// ------------------------------------------------------------------- rules
+const RULE_SOURCE = [
+  'service Board {',
+  '  model {',
+  '    type Task = { id: TaskId, title: string }',
+  '  }',
+  '',
+  '  rules {',
+  '    // two open tasks may not share a title',
+  '    unique Task.title',
+  '  }',
+  '}',
+  '',
+].join('\n');
+
+const ruleService = (source) => ({
+  name: 'Board',
+  loc: { offset: 0, end: source.length },
+  rules: [{ kind: 'unique', path: 'Task.title', fields: ['title'], loc: { offset: source.indexOf('title'), end: source.indexOf('title') + 5 } }],
+});
+
+test('deleting a rule removes its line and its newline', () => {
+  const result = deleteRule(RULE_SOURCE, ruleService(RULE_SOURCE), 'unique Task.title');
+  assert.equal(result.removed, 'unique Task.title');
+  assert.ok(!result.text.includes('unique Task.title'));
+  // the comment above it is prose, not ours to delete
+  assert.ok(result.text.includes('// two open tasks may not share a title'));
+  assert.equal(result.text.split('\n').length, RULE_SOURCE.split('\n').length - 1);
+});
+
+test('an invariant is found by its name, not by whole-line equality', () => {
+  const source = [
+    'service Once {',
+    '  rules {',
+    '    invariant read.at_most_once: once(read, by: id, else: Gone)',
+    '    atomic read { get; del }',
+    '  }',
+    '}',
+    '',
+  ].join('\n');
+  const service = {
+    name: 'Once',
+    loc: { offset: 0, end: source.length },
+    rules: [
+      { kind: 'invariant', name: 'read.at_most_once', expr: {} },
+      { kind: 'atomic', name: 'read', steps: [] },
+    ],
+  };
+  const result = deleteRule(source, service, 'read.at_most_once');
+  assert.equal(result.removed, 'invariant read.at_most_once: once(read, by: id, else: Gone)');
+  assert.ok(result.text.includes('atomic read { get; del }'));
+});
+
+test('deleting a rule the service does not have is refused', () => {
+  assert.throws(
+    () => deleteRule(RULE_SOURCE, ruleService(RULE_SOURCE), 'unique Task.priority'),
+    /has no rule/,
+  );
+});
+
+test('an ambiguous rule is refused instead of removing the wrong line', () => {
+  const source = [
+    'service Board {',
+    '  rules {',
+    '    index Task.dueAt',
+    '    index Task.dueAtX',
+    '  }',
+    '}',
+    '',
+  ].join('\n');
+  const service = {
+    name: 'Board',
+    loc: { offset: 0, end: source.length },
+    rules: [{ kind: 'index', path: 'Task.dueAt' }],
+  };
+  assert.throws(() => deleteRule(source, service, 'index Task.dueAt'), /more than one line/);
 });

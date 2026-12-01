@@ -202,6 +202,18 @@ block's closing brace at the indent of the rule above — the same shape as addi
 an operation. The checker has an opinion (`A054: unique Task.nope does not name a
 field of a record type`), and a rule it rejects is reverted like everything else.
 
+Removing one is the mirror: the rule's own line goes, including its newline, so
+adding a rule and removing it again restores the file byte for byte. Two clicks
+to confirm, like deleting an operation, because a rule is a decision about the
+data model and not a typo. The line is found by identity — keyword plus name —
+rather than by whole-line equality, which is what lets an `invariant` be removed:
+the canvas shows it as `read.at_most_once` while the file says `invariant
+read.at_most_once: once(read, by: id, else: Gone)`. A comment above the rule stays
+where the author left it: prose is not ours to delete. If the line cannot be
+identified unambiguously, the removal is refused rather than guessed at; adding
+appends at the end of the block, so the order of rules may change after a
+remove-then-add cycle.
+
 `pre:` and `post:` are the one clause whose value is an expression, not a name
 list, and the compiler gives that expression its own `Loc`. So the inspector
 replaces exactly the expression: a trailing comment after it stays, a multi-line
@@ -210,7 +222,8 @@ knowing: a value that ends in a dangling operator is refused (`result != ` would
 swallow the next clause line into the expression), and an operation with two
 `pre:` lines exposes neither — "the pre clause" stops being one range.
 
-Not editable yet, on purpose: invariants, `atomic` blocks and `on error` handlers.
+Still read-only, on purpose: the *body* of an invariant or an `atomic` block
+(they can be removed, not rewritten), and `on error` handlers.
 A half-editable inspector that quietly drops a clause is worse than a viewer.
 
 ## What is on the canvas

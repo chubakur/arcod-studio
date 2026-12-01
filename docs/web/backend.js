@@ -5,7 +5,7 @@
 
 export async function createBackend(options = {}) {
   if (typeof window !== 'undefined' && window.ARCOD_STATIC) {
-    const { createStaticBackend } = await import('./static-backend.mjs?v=d49946be');
+    const { createStaticBackend } = await import('./static-backend.mjs?v=8b2ea977');
     const source = options.source ?? window.ARCOD_SOURCE ?? (await fetchSource(options.spec ?? 'specs/tasks.arc'));
     const backend = createStaticBackend({ source, name: options.name ?? window.ARCOD_NAME ?? 'main.arc' });
     return backend;
@@ -57,5 +57,6 @@ function createServerBackend() {
     addService: (request) => post('api/add-service', request),
     editType: (request) => post('api/edit-type', request),
     addRule: (request) => post('api/add-rule', request),
+    deleteRule: (request) => post('api/delete-rule', request),
   };
 }

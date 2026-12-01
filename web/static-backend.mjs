@@ -14,6 +14,7 @@ import {
   addOperation,
   addRule,
   applyClauseEdit,
+  deleteRule,
   addService,
   applyEdit,
   applyTypeEdit,
@@ -309,6 +310,24 @@ export function createStaticBackend({ source, name = 'main.arc' }) {
       }
       return Promise.resolve(commit(addition.text, env, { added: addition.added }));
     },
+    deleteRule(request) {
+      const { serviceName, rule, env } = request ?? {};
+      let ast;
+      try {
+        ast = currentAst();
+      } catch (error) {
+        return Promise.resolve({ status: 500, body: { ok: false, error: 'the spec does not parse: ' + error.message } });
+      }
+      const service = (ast.services ?? []).find((s) => s.name === serviceName);
+      if (!service) return Promise.resolve({ status: 404, body: { ok: false, error: 'no such service: ' + serviceName } });
+      let removal;
+      try {
+        removal = deleteRule(text, service, rule);
+      } catch (error) {
+        return Promise.resolve(fail(error.message));
+      }
+      return Promise.resolve(commit(removal.text, env, { removed: removal.removed }));
+    },
     setSource(next, nextName) {
       text = String(next ?? '');
       if (nextName) fileName = nextName;
@@ -330,6 +349,7 @@ export function createStaticBackend({ source, name = 'main.arc' }) {
     addService: unwrap(raw.addService),
     editType: unwrap(raw.editType),
     addRule: unwrap(raw.addRule),
+    deleteRule: unwrap(raw.deleteRule),
   };
   // A spread copies a getter's value, not the getter: the text has to be read
   // live or the canvas would keep rendering the spec it started with.

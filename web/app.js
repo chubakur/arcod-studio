@@ -750,7 +750,11 @@ function renderAside(node) {
   if (!editableNode && details.effects && details.effects.length) listRows.push(['effects', chips(details.effects)]);
   if (!editableNode && details.errors && details.errors.length) listRows.push(['errors', chips(details.errors)]);
   if (details.roles && details.roles.length) listRows.push(['roles', chips(details.roles)]);
-  if (details.rules && details.rules.length) listRows.push(['rules', chips(details.rules)]);
+  // A service shows its rules as removable chips further down; everything else
+  // keeps the read-only list.
+  if (details.rules && details.rules.length && node.kind !== 'service') {
+    listRows.push(['rules', chips(details.rules)]);
+  }
   if (details.guarantees && details.guarantees.length) listRows.push(['guarantees', chips(details.guarantees)]);
   if (details.contract && details.contract.length) listRows.push(['clauses', chips(details.contract)]);
   if (listRows.length > 0) {
@@ -778,6 +782,7 @@ function renderAside(node) {
   }
 
   if (node.kind === 'service') aside.appendChild(addOperationSection(node));
+  if (node.kind === 'service' && details.rules && details.rules.length) aside.appendChild(rulesSection(node));
   if (node.kind === 'service') aside.appendChild(addRuleSection(node));
   if (node.kind === 'type') aside.appendChild(typeSection(node));
   if (editableNode) aside.appendChild(deleteOperationSection(node));
@@ -1506,6 +1511,77 @@ function deleteOperationSection(node) {
   });
 
   box.appendChild(wrap);
+  return box;
+}
+
+// Rules are removed one at a time, and only after a second click: a rule is a
+// one-line statement, so the whole line goes — which is what makes add-then-
+// delete restore the file byte for byte.
+function rulesSection(node) {
+  const box = document.createElement('section');
+  const heading = document.createElement('h3');
+  heading.textContent = 'rules · click to remove';
+  box.appendChild(heading);
+
+  const wrap = document.createElement('div');
+  const note = document.createElement('span');
+  note.className = 'note';
+  let armed = null;
+  let timer = null;
+
+  const disarm = () => {
+    if (armed) {
+      armed.classList.remove('danger');
+      armed.textContent = armed.dataset.rule;
+    }
+    armed = null;
+  };
+
+  for (const rule of node.details.rules) {
+    const chip = document.createElement('button');
+    chip.className = 'chip chip-button';
+    chip.type = 'button';
+    chip.dataset.rule = rule;
+    chip.textContent = rule;
+    chip.addEventListener('click', async () => {
+      if (armed !== chip) {
+        disarm();
+        clearTimeout(timer);
+        armed = chip;
+        chip.classList.add('danger');
+        chip.textContent = 'remove "' + rule + '"?';
+        timer = setTimeout(disarm, 4000);
+        return;
+      }
+      clearTimeout(timer);
+      disarm();
+      chip.disabled = true;
+      note.textContent = 'arcod check…';
+      note.className = 'note pending';
+      try {
+        const body = await state.backend.deleteRule({
+          serviceName: node.id.replace(/^svc:/, ''),
+          rule,
+          env: state.data.env,
+        });
+        if (!body.ok) {
+          note.textContent = body.error || 'rejected';
+          note.className = 'note bad';
+          chip.disabled = false;
+          return;
+        }
+        applyPayload(body.payload);
+        if (state.nodeEls.has(node.id)) select(node.id, { scroll: false });
+      } catch (error) {
+        note.textContent = 'cannot reach the server: ' + error.message;
+        note.className = 'note bad';
+        chip.disabled = false;
+      }
+    });
+    wrap.appendChild(chip);
+  }
+  box.appendChild(wrap);
+  box.appendChild(note);
   return box;
 }
 

@@ -6,14 +6,15 @@
 // disk, or run a process. So a check here is a spec-only check, and a save is a
 // download.
 
-import { parse } from './vendor/arcod/parser.js?v=d49946be';
-import { check } from './vendor/arcod/check.js?v=d49946be';
-import { buildGraph } from '../src/graph.mjs?v=d49946be';
-import { layoutGraph } from '../src/layout.mjs?v=d49946be';
+import { parse } from './vendor/arcod/parser.js?v=8b2ea977';
+import { check } from './vendor/arcod/check.js?v=8b2ea977';
+import { buildGraph } from '../src/graph.mjs?v=8b2ea977';
+import { layoutGraph } from '../src/layout.mjs?v=8b2ea977';
 import {
   addOperation,
   addRule,
   applyClauseEdit,
+  deleteRule,
   addService,
   applyEdit,
   applyTypeEdit,
@@ -22,7 +23,7 @@ import {
   isEditable,
   renameOperation,
   spliceModule,
-} from '../src/edit.mjs?v=d49946be';
+} from '../src/edit.mjs?v=8b2ea977';
 
 // W018 says "this operation has no body"; in a browser there are no impl files
 // to look at, so it would fire on every templated operation and mean nothing.
@@ -309,6 +310,24 @@ export function createStaticBackend({ source, name = 'main.arc' }) {
       }
       return Promise.resolve(commit(addition.text, env, { added: addition.added }));
     },
+    deleteRule(request) {
+      const { serviceName, rule, env } = request ?? {};
+      let ast;
+      try {
+        ast = currentAst();
+      } catch (error) {
+        return Promise.resolve({ status: 500, body: { ok: false, error: 'the spec does not parse: ' + error.message } });
+      }
+      const service = (ast.services ?? []).find((s) => s.name === serviceName);
+      if (!service) return Promise.resolve({ status: 404, body: { ok: false, error: 'no such service: ' + serviceName } });
+      let removal;
+      try {
+        removal = deleteRule(text, service, rule);
+      } catch (error) {
+        return Promise.resolve(fail(error.message));
+      }
+      return Promise.resolve(commit(removal.text, env, { removed: removal.removed }));
+    },
     setSource(next, nextName) {
       text = String(next ?? '');
       if (nextName) fileName = nextName;
@@ -330,6 +349,7 @@ export function createStaticBackend({ source, name = 'main.arc' }) {
     addService: unwrap(raw.addService),
     editType: unwrap(raw.editType),
     addRule: unwrap(raw.addRule),
+    deleteRule: unwrap(raw.deleteRule),
   };
   // A spread copies a getter's value, not the getter: the text has to be read
   // live or the canvas would keep rendering the spec it started with.
