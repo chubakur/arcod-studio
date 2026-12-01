@@ -500,3 +500,17 @@ button.strip {
   text-decoration: underline dotted;
 }
 button.strip:hover { color: #ff8f8f; }
+
+/* Undo says one line, then goes away: it is a confirmation, not a log. */
+header .flash {
+  position: absolute;
+  left: 16px;
+  bottom: -22px;
+  font-size: 11px;
+  color: var(--ok, #58a6ff);
+  pointer-events: none;
+}
+
+header .flash.bad {
+  color: #e5534b;
+}

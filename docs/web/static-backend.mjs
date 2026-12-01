@@ -6,10 +6,10 @@
 // disk, or run a process. So a check here is a spec-only check, and a save is a
 // download.
 
-import { parse } from './vendor/arcod/parser.js?v=2ff99934';
-import { check } from './vendor/arcod/check.js?v=2ff99934';
-import { buildGraph } from '../src/graph.mjs?v=2ff99934';
-import { layoutGraph } from '../src/layout.mjs?v=2ff99934';
+import { parse } from './vendor/arcod/parser.js?v=0f818fc2';
+import { check } from './vendor/arcod/check.js?v=0f818fc2';
+import { buildGraph } from '../src/graph.mjs?v=0f818fc2';
+import { layoutGraph } from '../src/layout.mjs?v=0f818fc2';
 import {
   addOperation,
   addRule,
@@ -28,7 +28,7 @@ import {
   renameService,
   renameType,
   spliceModule,
-} from '../src/edit.mjs?v=2ff99934';
+} from '../src/edit.mjs?v=0f818fc2';
 
 // W018 says "this operation has no body"; in a browser there are no impl files
 // to look at, so it would fire on every templated operation and mean nothing.
@@ -36,6 +36,10 @@ const BROWSER_BLIND = new Set(['W018']);
 
 export function createStaticBackend({ source, name = 'main.arc' }) {
   let text = String(source ?? '');
+  // One step of memory, like the server's: the text before the last accepted
+  // transaction. Not a stack — a stack would be a second source of truth.
+  let lastTransaction = null;
+  const undoState = () => (lastTransaction ? { available: true, label: lastTransaction.label } : { available: false, label: null });
   let fileName = name;
   // What the canvas is currently looking at. An edit answers with a payload, and
   // that payload has to be in the same view the user was in — otherwise saving a
@@ -89,6 +93,8 @@ export function createStaticBackend({ source, name = 'main.arc' }) {
         groups: layout.groups,
       },
       files: [{ path: fileName, text }],
+      // The undo step travels with the picture: the header button reads it.
+      undo: undoState(),
     };
   }
 
@@ -103,6 +109,7 @@ export function createStaticBackend({ source, name = 'main.arc' }) {
   // The same three-step transaction as the server: splice, check, revert.
   function commit(next, env, extra) {
     const previous = text;
+    const previousLabel = extra?.label ?? null;
     let diagnostics;
     try {
       const ast = parse(next, fileName);
@@ -127,10 +134,17 @@ export function createStaticBackend({ source, name = 'main.arc' }) {
       };
     }
     text = next;
+    lastTransaction = { previous, label: extra?.label ?? null };
     emit();
     return {
       status: 200,
-      body: { ok: true, changed: true, diagnostics, payload: payloadFor(env ?? view.env, view.refs), ...extra },
+      body: {
+        ok: true,
+        changed: true,
+        diagnostics,
+        payload: payloadFor(env ?? view.env, view.refs),
+        ...extra,
+      },
     };
   }
 
@@ -412,6 +426,16 @@ export function createStaticBackend({ source, name = 'main.arc' }) {
       }
       return Promise.resolve(commit(edited.text, env, { before: edited.before, after: edited.after }));
     },
+    undo(request) {
+      if (!lastTransaction) {
+        return Promise.resolve({ status: 409, body: { ok: false, error: 'nothing to undo: no edit has been accepted in this session' } });
+      }
+      const step = lastTransaction;
+      lastTransaction = null;
+      const result = commit(step.previous, request?.env, { undone: step.label });
+      if (!result.body.ok) lastTransaction = step;
+      return Promise.resolve(result);
+    },
     setSource(next, nextName) {
       text = String(next ?? '');
       if (nextName) fileName = nextName;
@@ -433,6 +457,7 @@ export function createStaticBackend({ source, name = 'main.arc' }) {
     addService: unwrap(raw.addService),
     editType: unwrap(raw.editType),
     addRule: unwrap(raw.addRule),
+    undo: unwrap(raw.undo),
     editRule: unwrap(raw.editRule),
     deleteRule: unwrap(raw.deleteRule),
   };

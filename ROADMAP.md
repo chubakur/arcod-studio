@@ -77,7 +77,7 @@ come from the editor.
 - both go through the same transaction as everything else: one insert, checked,
   reverted on failure.
 
-## E7 · Undo — `todo`
+## E7 · Undo — `done`
 
 One step, not a history: the previous bytes of the last transaction.
 
@@ -87,7 +87,7 @@ One step, not a history: the previous bytes of the last transaction.
   silently is a second source of truth;
 - in the static build the same call rewinds the in-memory text.
 
-## E8 · Find on the canvas — `todo`
+## E8 · Find on the canvas — `done` (the other session)
 
 - `/` focuses a filter box; typing filters by node name and service, keeping the
   layout stable (no relayout per keystroke);

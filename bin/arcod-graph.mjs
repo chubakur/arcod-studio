@@ -210,11 +210,18 @@ function makePayload(env, refs) {
   };
 }
 
+// One step of memory, not a history: the bytes before the last accepted
+// transaction and a line describing it. A stack that grows would be a second
+// source of truth — and the point of this tool is that there is only one.
+let lastTransaction = null;
+
 const cache = new Map();
 const payloadFor = (env, refs = flags.refs) => {
   const key = env + '|' + String(refs);
   if (!cache.has(key)) cache.set(key, makePayload(env, refs));
-  return cache.get(key);
+  // The undo step is part of the picture, not a side channel: the header button
+  // has to know whether it can do anything, and what it would undo.
+  return { ...cache.get(key), undo: undoState() };
 };
 
 const payload = payloadFor(flags.env);
@@ -368,7 +375,7 @@ async function handleEdit(request) {
     if (!handlerEdit.changed) {
       return { status: 200, body: { ok: true, changed: false, payload: payloadFor(wantedOnErrorEnv) } };
     }
-    const handlerResult = commit(source, file, handlerEdit.text, wantedOnErrorEnv);
+    const handlerResult = commit(source, file, handlerEdit.text, wantedOnErrorEnv, 'on error ' + request.error);
     if (handlerResult.body.ok) {
       handlerResult.body.before = handlerEdit.before;
       handlerResult.body.after = handlerEdit.after;
@@ -393,7 +400,7 @@ async function handleEdit(request) {
     if (!clauseEdit.changed) {
       return { status: 200, body: { ok: true, changed: false, payload: payloadFor(wantedClause) } };
     }
-    const clauseResult = commit(source, file, clauseEdit.text, wantedClause);
+    const clauseResult = commit(source, file, clauseEdit.text, wantedClause, field + ': ' + clauseEdit.after);
     if (clauseResult.body.ok) {
       clauseResult.body.before = clauseEdit.before;
       clauseResult.body.after = clauseEdit.after;
@@ -415,7 +422,7 @@ async function handleEdit(request) {
     return { status: 200, body: { ok: true, changed: false, payload: payloadFor(wanted) } };
   }
 
-  const result = commit(source, file, spliceModule(source, member.loc, edited.text), wanted);
+  const result = commit(source, file, spliceModule(source, member.loc, edited.text), wanted, field + ': ' + value);
   if (result.body.ok) {
     result.body.before = edited.before;
     result.body.after = edited.after;
@@ -426,7 +433,7 @@ async function handleEdit(request) {
 // One transaction for every write: put the new bytes in place, ask the compiler,
 // put the old bytes back if it says no. No endpoint gets its own idea of when a
 // file is good enough to keep.
-function commit(source, file, next, wanted) {
+function commit(source, file, next, wanted, label) {
   writeAtomic(file, next);
   const diagnostics = runCheck();
   const errors = diagnostics.filter((d) => d.severity === 'error');
@@ -452,7 +459,48 @@ function commit(source, file, next, wanted) {
       body: { ok: false, reverted: true, error: 'compiler could not re-read the file: ' + error.message },
     };
   }
-  return { status: 200, body: { ok: true, changed: true, diagnostics, payload: payloadFor(wanted) } };
+  lastTransaction = { file, previous: source, label: label ?? null };
+  return { status: 200, body: { ok: true, changed: true, diagnostics, payload: payloadFor(wanted), undo: undoState() } };
+}
+
+function undoState() {
+  return lastTransaction ? { available: true, label: lastTransaction.label } : { available: false, label: null };
+}
+
+async function handleUndo(request) {
+  if (!lastTransaction) {
+    return { status: 409, body: { ok: false, error: 'nothing to undo: no edit has been accepted in this session' } };
+  }
+  const { file, previous, label } = lastTransaction;
+  const current = readFileSync(file, 'utf8');
+  writeAtomic(file, previous);
+  const diagnostics = runCheck();
+  const errors = diagnostics.filter((d) => d.severity === 'error');
+  if (errors.length > 0) {
+    // The text as it was does not compile — it was edited by hand in between, or
+    // an earlier step of the spec changed under us. Put back what is there and
+    // refuse: undoing into a broken file is the opposite of an undo.
+    writeAtomic(file, current);
+    return { status: 422, body: { ok: false, error: 'the previous text no longer checks — not undoing into it' } };
+  }
+  lastTransaction = null;
+  try {
+    ast = compileAst();
+    cache.clear();
+  } catch (error) {
+    return { status: 500, body: { ok: false, error: 'compiler could not re-read the file: ' + error.message } };
+  }
+  return {
+    status: 200,
+    body: {
+      ok: true,
+      changed: true,
+      undone: label,
+      diagnostics,
+      payload: payloadFor(wantedEnv(request?.env)),
+      undo: undoState(),
+    },
+  };
 }
 
 async function handleAddOp(request) {
@@ -477,7 +525,7 @@ async function handleAddOp(request) {
     return { status: 400, body: { ok: false, error: error.message } };
   }
 
-  const result = commit(source, file, addition.text, wantedEnv(env));
+  const result = commit(source, file, addition.text, wantedEnv(env), 'add ' + (request.name ?? 'operation'));
   if (result.body.ok) result.body.added = addition.added;
   return result;
 }
@@ -505,7 +553,7 @@ async function handleDeleteOp(request) {
     return { status: 400, body: { ok: false, error: error.message } };
   }
 
-  const result = commit(source, file, removal.text, wantedEnv(request?.env));
+  const result = commit(source, file, removal.text, wantedEnv(request?.env), 'delete ' + request.nodeId);
   if (result.body.ok) result.body.removed = request.nodeId;
   return result;
 }
@@ -541,7 +589,7 @@ async function handleRename(request) {
     if (!typeRename.changed) {
       return { status: 200, body: { ok: true, changed: false, payload: payloadFor(wantedEnv(request?.env)) } };
     }
-    const typeResult = commit(source, file, typeRename.text, wantedEnv(request?.env));
+    const typeResult = commit(source, file, typeRename.text, wantedEnv(request?.env), 'rename type to ' + typeRename.to);
     if (typeResult.body.ok) {
       typeResult.body.renamed = {
         from: request.nodeId,
@@ -564,7 +612,7 @@ async function handleRename(request) {
     if (!serviceRename.changed) {
       return { status: 200, body: { ok: true, changed: false, payload: payloadFor(wantedEnv(request?.env)) } };
     }
-    const serviceResult = commit(source, file, serviceRename.text, wantedEnv(request?.env));
+    const serviceResult = commit(source, file, serviceRename.text, wantedEnv(request?.env), 'rename service to ' + serviceRename.to);
     if (serviceResult.body.ok) {
       serviceResult.body.renamed = {
         from: request.nodeId,
@@ -591,7 +639,7 @@ async function handleRename(request) {
     return { status: 200, body: { ok: true, changed: false, payload: payloadFor(wantedEnv(request?.env)) } };
   }
 
-  const result = commit(source, file, renamed.text, wantedEnv(request?.env));
+  const result = commit(source, file, renamed.text, wantedEnv(request?.env), 'rename to ' + renamed.to);
   if (result.body.ok) {
     result.body.renamed = { from: request.nodeId, to: parsed.kind + ':' + parsed.service + '.' + renamed.to };
   }
@@ -646,7 +694,7 @@ async function handleEditType(request) {
   if (!edited.changed) {
     return { status: 200, body: { ok: true, changed: false, payload: payloadFor(wanted) } };
   }
-  const result = commit(source, file, edited.text, wanted);
+  const result = commit(source, file, edited.text, wanted, 'type ' + (value ?? '').slice(0, 40));
   if (result.body.ok) {
     result.body.before = edited.before;
     result.body.after = edited.after;
@@ -677,7 +725,7 @@ async function handleAddRule(request) {
   } catch (error) {
     return { status: 400, body: { ok: false, error: error.message } };
   }
-  const result = commit(source, file, addition.text, wantedEnv(env));
+  const result = commit(source, file, addition.text, wantedEnv(env), 'add rule ' + addition.added);
   if (result.body.ok) result.body.added = addition.added;
   return result;
 }
@@ -703,7 +751,7 @@ async function handleDeleteRule(request) {
   } catch (error) {
     return { status: 400, body: { ok: false, error: error.message } };
   }
-  const result = commit(source, file, removal.text, wantedEnv(env));
+  const result = commit(source, file, removal.text, wantedEnv(env), 'remove rule ' + removal.removed);
   if (result.body.ok) result.body.removed = removal.removed;
   return result;
 }
@@ -737,7 +785,7 @@ async function handleEditRule(request) {
   if (!edited.changed) {
     return { status: 200, body: { ok: true, changed: false, payload: payloadFor(wantedEnv(env)) } };
   }
-  const result = commit(source, file, edited.text, wantedEnv(env));
+  const result = commit(source, file, edited.text, wantedEnv(env), 'edit ' + (rule ?? field));
   if (result.body.ok) {
     result.body.before = edited.before;
     result.body.after = edited.after;
@@ -780,6 +828,7 @@ if (flags.serve) {
           else if (url.pathname === '/api/add-rule') result = await handleAddRule(body);
           else if (url.pathname === '/api/delete-rule') result = await handleDeleteRule(body);
           else if (url.pathname === '/api/edit-rule') result = await handleEditRule(body);
+          else if (url.pathname === '/api/undo') result = await handleUndo(body);
           else result = { status: 404, body: { ok: false, error: 'unknown endpoint: ' + url.pathname } };
         } catch (error) {
           result = { status: 400, body: { ok: false, error: error.message } };

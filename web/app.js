@@ -108,8 +108,63 @@ function fillEnvironments(data) {
   select.value = data.env ?? 'all';
 }
 
+// Undo is one step, so the button is either armed or not — there is no history
+// to walk and nothing to grey out halfway.
+// A one-line report under the header: undo is the only action with no panel to
+// put a note in.
+function flash(text, bad = false) {
+  const line = document.getElementById('flash');
+  if (!line) return;
+  line.textContent = text;
+  line.className = 'flash' + (bad ? ' bad' : '');
+  clearTimeout(flash.timer);
+  flash.timer = setTimeout(() => {
+    line.textContent = '';
+    line.className = 'flash';
+  }, 4000);
+}
+
+async function undoLast() {
+  const button = document.getElementById('undo');
+  const before = button.title;
+  button.disabled = true;
+  button.textContent = 'undoing…';
+  try {
+    const body = await state.backend.undo({ env: state.data.env });
+    if (!body.ok) {
+      button.textContent = 'Undo';
+      showUndoState(state.data);
+      flash('nothing to undo: ' + (body.error ?? 'the last edit is gone'), true);
+      return;
+    }
+    applyPayload(body.payload);
+    clearSelection();
+    flash(body.undone ? 'undid ' + body.undone : 'undid the last edit');
+  } catch (error) {
+    button.textContent = 'Undo';
+    showUndoState(state.data);
+    flash('cannot reach the server: ' + error.message, true);
+  } finally {
+    button.textContent = 'Undo';
+    button.title = before;
+  }
+}
+
+function showUndoState(data) {
+  const button = document.getElementById('undo');
+  if (!button) return;
+  const undo = data?.undo ?? { available: false };
+  button.disabled = !undo.available;
+  button.title = undo.available && undo.label
+    ? 'undo: ' + undo.label + ' (u)'
+    : undo.available
+      ? 'undo the last edit (u)'
+      : 'nothing to undo yet';
+}
+
 function applyPayload(data) {
   state.data = data;
+  showUndoState(data);
   // The address bar is the only place this text survives a refresh in a static
   // build, so it follows every accepted change (debounced, and cached).
   if (state.backend && state.backend.mode === 'static') syncHash();
@@ -311,6 +366,7 @@ function wire() {
   // The reference layer is a rebuild, like env: capabilities and types take
   // columns of their own, so hiding them has to move the lanes, not punch holes.
   $('#refs').addEventListener('click', () => toggleRefs());
+  $('#undo').addEventListener('click', undoLast);
 
   const q = $('#q');
   q.addEventListener('input', () => {
@@ -330,6 +386,7 @@ function wire() {
     if (event.key === 'f') fit();
     if (event.key === 'r') toggleRefs();
     if (event.key === '/') { event.preventDefault(); $('#q').focus(); }
+    if (event.key === 'u' && !$('#undo').disabled) undoLast();
     if (event.key === 'Escape') clearSelection();
   });
 

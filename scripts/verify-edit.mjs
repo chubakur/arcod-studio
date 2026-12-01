@@ -70,6 +70,19 @@ const child = spawn(process.execPath, [CLI, dir, '--serve', String(PORT)], { std
 try {
   await waitForServer();
 
+  // ---- undo is one step: the bytes before the last accepted transaction
+  check(
+    'undo with nothing done is refused',
+    (await post2('/api/undo', {})).status === 409,
+  );
+  const firstEdit = await post2('/api/edit', { nodeId: 'op:TaskBoard.create', field: 'post', value: 'result != null && result.id != null' });
+  check('an edit arms the undo', firstEdit.status === 200 && firstEdit.body.undo?.available === true);
+  const undone = await post2('/api/undo', {});
+  check('undo puts the file back byte for byte', undone.status === 200 && readFileSync(specFile, 'utf8') === before);
+  check('undo says what it undid', undone.body.undone === 'post: result != null && result.id != null', String(undone.body.undone));
+  check('a second undo is refused, not invented', (await post2('/api/undo', {})).status === 409);
+  check('the file is still the original after the undo pair', readFileSync(specFile, 'utf8') === before);
+
   const graph = await (await fetch(BASE + '/graph.json')).json();
   const op = graph.nodes.find((n) => n.kind === 'op' && n.details?.route);
   check('graph exposes an editable operation', Boolean(op), op?.id);

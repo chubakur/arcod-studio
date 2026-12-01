@@ -59,5 +59,6 @@ function createServerBackend() {
     addRule: (request) => post('api/add-rule', request),
     deleteRule: (request) => post('api/delete-rule', request),
     editRule: (request) => post('api/edit-rule', request),
+    undo: (request) => post('api/undo', request),
   };
 }

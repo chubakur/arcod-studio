@@ -22,6 +22,7 @@
         <input id="q" placeholder="filter nodes — / to focus" spellcheck="false" />
       </div>
       <div class="actions">
+        <button id="undo" title="undo the last edit (u)" disabled>Undo</button>
         <button id="new-service" title="create a new service">+ service</button>
         <button id="open-file" class="static-only" title="load an .arc file from this computer">open</button>
         <button id="download" class="static-only" title="save the edited spec">download</button>
@@ -31,6 +32,7 @@
         <button id="zoom-in" title="zoom in">+</button>
         <button id="refs" title="draw capabilities, providers and types (r)">Refs</button>
       </div>
+      <div id="flash" class="flash" role="status" aria-live="polite"></div>
     </header>
 
     <div id="stage">

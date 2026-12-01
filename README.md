@@ -260,6 +260,15 @@ block that spans lines is refused: with no reliable end there is nothing honest
 to splice.
 A half-editable inspector that quietly drops a clause is worse than a viewer.
 
+## Undo
+
+One step, not a history: the header button restores the bytes from before the
+last accepted transaction and says what it undid (`undid post: result != null &&
+result.id != null`). It is armed by a successful edit and disarmed immediately
+afterwards; a second undo is refused rather than guessed at, and an undo into a
+file that no longer checks is refused as well. A growing stack would be a second
+source of truth, which is exactly what this tool exists to avoid.
+
 ## What is on the canvas
 
 | Node           | Comes from                                      |
