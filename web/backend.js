@@ -66,6 +66,7 @@ function createServerBackend() {
     editRule: (request) => post('api/edit-rule', request),
     undo: (request) => post('api/undo', request),
     openSample: (request) => post('api/open-sample', request),
+    newSpec: (request) => post('api/new-spec', request),
     addType: (request) => post('api/add-type', request),
     addWorkflow: (request) => post('api/add-workflow', request),
   };

@@ -6,10 +6,10 @@
 // disk, or run a process. So a check here is a spec-only check, and a save is a
 // download.
 
-import { parse } from './vendor/arcod/parser.js?v=caf5b169';
-import { check } from './vendor/arcod/check.js?v=caf5b169';
-import { buildGraph } from '../src/graph.mjs?v=caf5b169';
-import { layoutGraph } from '../src/layout.mjs?v=caf5b169';
+import { parse } from './vendor/arcod/parser.js?v=7d276bcb';
+import { check } from './vendor/arcod/check.js?v=7d276bcb';
+import { buildGraph } from '../src/graph.mjs?v=7d276bcb';
+import { layoutGraph } from '../src/layout.mjs?v=7d276bcb';
 import {
   addOperation,
   addRule,
@@ -23,6 +23,8 @@ import {
   applyEdit,
   applyTypeEdit,
   deleteOperation,
+  deleteBlocks,
+  examplesCalling,
   EXPR_FIELDS,
   EXPR_ON_ERROR,
   isEditable,
@@ -30,7 +32,7 @@ import {
   renameService,
   renameType,
   spliceModule,
-} from '../src/edit.mjs?v=caf5b169';
+} from '../src/edit.mjs?v=7d276bcb';
 
 // W018 says "this operation has no body"; in a browser there are no impl files
 // to look at, so it would fire on every templated operation and mean nothing.
@@ -319,13 +321,34 @@ export function createStaticBackend({ source, name = 'main.arc' }) {
       }
       const hit = lookup(ast, nodeId);
       if (!hit) return Promise.resolve({ status: 404, body: { ok: false, error: 'no such operation: ' + nodeId } });
+      // Same rule as the server: an example that calls the operation is why the
+      // check would refuse, so say it before the text changes, and let the caller
+      // name the examples it agrees to lose.
+      const callers = examplesCalling(hit.service, hit.member.name);
+      if (callers.length > 0) {
+        const requested = Array.isArray(request?.cascade) ? request.cascade.map(String) : [];
+        const leftover = callers.filter((example) => !requested.includes(example.name));
+        if (leftover.length > 0) {
+          return Promise.resolve({
+            status: 409,
+            body: {
+              ok: false,
+              error: leftover.length + ' example' + (leftover.length === 1 ? '' : 's') + ' call ' + hit.member.name + ': ' + leftover.map((e) => e.name).join(', '),
+              blockedBy: leftover.map((example) => ({ kind: 'example', name: example.name, line: example.loc?.line ?? null })),
+            },
+          });
+        }
+      }
+      const approved = callers.filter((example) => (request?.cascade ?? []).map(String).includes(example.name));
       let removal;
       try {
-        removal = deleteOperation(text, hit.member);
+        removal = approved.length > 0
+          ? deleteBlocks(text, [hit.member.loc, ...approved.map((e) => e.loc)])
+          : deleteOperation(text, hit.member);
       } catch (error) {
         return Promise.resolve(fail(error.message));
       }
-      const result = commit(removal.text, env, { removed: nodeId });
+      const result = commit(removal.text, env, { removed: nodeId, removedExamples: approved.map((e) => e.name) });
       return Promise.resolve(result);
     },
     addService(request) {

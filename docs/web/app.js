@@ -2,12 +2,12 @@
 // Nothing here writes to the spec: the canvas is rebuilt from the compiler's AST
 // on every run, so the text stays the only source of truth.
 
-import { renderSvg, colorFor, edgeColor, kindLabel } from '../src/svg.mjs?v=caf5b169';
-import { layoutGraph } from '../src/layout.mjs?v=caf5b169';
-import { neighbourhood } from '../src/graph.mjs?v=caf5b169';
-import { createBackend } from './backend.js?v=caf5b169';
-import { buildHash, decodeSpec, encodeSpec, readHash } from './share.js?v=caf5b169';
-import { fieldValue, validateValue } from '../src/edit.mjs?v=caf5b169';
+import { renderSvg, colorFor, edgeColor, kindLabel } from '../src/svg.mjs?v=7d276bcb';
+import { layoutGraph } from '../src/layout.mjs?v=7d276bcb';
+import { neighbourhood } from '../src/graph.mjs?v=7d276bcb';
+import { createBackend } from './backend.js?v=7d276bcb';
+import { buildHash, decodeSpec, encodeSpec, readHash } from './share.js?v=7d276bcb';
+import { fieldValue, validateValue } from '../src/edit.mjs?v=7d276bcb';
 import {
   clausePreview,
   effectChoices,
@@ -18,7 +18,7 @@ import {
   tokenControl,
   typeChoices,
   typeControl,
-} from './fields.js?v=caf5b169';
+} from './fields.js?v=7d276bcb';
 
 const state = {
   data: null,
@@ -384,6 +384,7 @@ function wire() {
   });
 
   $('#new-service').addEventListener('click', () => newServicePanel());
+  $('#new-spec').addEventListener('click', () => newSpecPanel());
   $('#new-type').addEventListener('click', () => newTypePanel());
   $('#new-workflow').addEventListener('click', () => newWorkflowPanel());
   $('#fit').addEventListener('click', fit);
@@ -433,7 +434,10 @@ function showSamplePicker(data) {
     select.parentElement.style.display = 'none';
     return;
   }
-  if (select.dataset.filled !== 'server') {
+  // The list is rebuilt when the set of specs changes, not once: a spec created
+  // from the panel has to appear in the picker that created it.
+  const signature = samples.map((sample) => sample.id).join(',');
+  if (select.dataset.signature !== signature) {
     select.innerHTML = '';
     for (const sample of samples) {
       const option = document.createElement('option');
@@ -441,8 +445,13 @@ function showSamplePicker(data) {
       option.textContent = sample.name;
       select.appendChild(option);
     }
-    select.dataset.filled = 'server';
-    select.parentElement.style.display = '';
+    select.dataset.signature = signature;
+    const fresh = document.getElementById('new-spec');
+    if (fresh) fresh.classList.add('on');
+  }
+  select.parentElement.style.display = '';
+  if (select.dataset.bound !== 'server') {
+    select.dataset.bound = 'server';
     select.addEventListener('change', async () => {
       const id = select.value;
       select.disabled = true;
@@ -1494,6 +1503,95 @@ function declPanel({ kind, heading, hint, fields, action, submit, created }) {
   inputs.get(fields[0].key)?.focus();
 }
 
+// Starting from a blank spec is the one thing the canvas could not do: every
+// sample is somebody else's services, and deleting your way to empty means
+// deleting operations that examples still call. The template comes from the
+// compiler (arcod new), so a spec made here is a spec made by the tool.
+function newSpecPanel() {
+  state.selected = null;
+  const aside = $('#aside');
+  aside.innerHTML = '';
+
+  const kind = document.createElement('div');
+  kind.className = 'kind';
+  kind.textContent = 'new spec';
+  aside.appendChild(kind);
+
+  const title = document.createElement('h2');
+  title.textContent = 'Start a spec';
+  aside.appendChild(title);
+
+  const hint = document.createElement('div');
+  hint.className = 'where';
+  hint.textContent = 'a directory with one module, one service and two operations — the same template as arcod new.';
+  aside.appendChild(hint);
+
+  const wrap = document.createElement('div');
+  wrap.className = 'add-form';
+  const row = document.createElement('div');
+  row.className = 'row edit';
+  const key = document.createElement('span');
+  key.className = 'k';
+  key.textContent = 'name';
+  const value = document.createElement('span');
+  value.className = 'v';
+  const input = document.createElement('input');
+  input.placeholder = 'billing';
+  input.spellcheck = false;
+  input.setAttribute('aria-label', 'new spec name');
+  value.appendChild(input);
+  row.appendChild(key);
+  row.appendChild(value);
+  wrap.appendChild(row);
+
+  const actions = document.createElement('div');
+  actions.className = 'add-actions';
+  const button = document.createElement('button');
+  button.className = 'save';
+  button.type = 'button';
+  button.textContent = 'create spec';
+  const note = document.createElement('span');
+  note.className = 'note';
+  actions.appendChild(button);
+  actions.appendChild(note);
+  wrap.appendChild(actions);
+  aside.appendChild(wrap);
+  input.focus();
+
+  const create = async () => {
+    const id = input.value.trim();
+    if (!id) {
+      note.textContent = 'a name, e.g. billing';
+      note.className = 'note bad';
+      return;
+    }
+    button.disabled = true;
+    note.textContent = 'arcod new…';
+    note.className = 'note pending';
+    try {
+      const body = await state.backend.newSpec({ id, env: state.data.env });
+      if (!body.ok) {
+        note.textContent = body.error || 'rejected';
+        note.className = 'note bad';
+        return;
+      }
+      clearSelection();
+      applyPayload(body.payload);
+      fit();
+      flash('created ' + id + ' · check clean · nothing uses it yet');
+    } catch (error) {
+      note.textContent = 'cannot reach the server: ' + error.message;
+      note.className = 'note bad';
+    } finally {
+      button.disabled = false;
+    }
+  };
+  button.addEventListener('click', create);
+  input.addEventListener('keydown', (event) => {
+    if (event.key === 'Enter') create();
+  });
+}
+
 function newServicePanel() {
   state.selected = null;
   const aside = $('#aside');
@@ -1901,6 +1999,13 @@ function deleteOperationSection(node) {
       if (!body.ok) {
         note.textContent = body.error || 'rejected';
         note.className = 'note bad';
+        // The check refused because examples call this operation. Refusing is
+        // right — an example that calls a missing operation is broken — but a
+        // delete that can never succeed is not an answer. Offer the whole cut,
+        // and name every example it would take with it.
+        if (Array.isArray(body.blockedBy) && body.blockedBy.length > 0) {
+          offerCascade(wrap, note, node, body.blockedBy);
+        }
         return;
       }
       applyPayload(body.payload);
@@ -1916,6 +2021,40 @@ function deleteOperationSection(node) {
 
   box.appendChild(wrap);
   return box;
+}
+
+function offerCascade(wrap, note, node, blocked) {
+  note.textContent = 'remove it too: ' + blocked.map((entry) => entry.name).join(', ') + '?';
+  const button = document.createElement('button');
+  button.className = 'save danger';
+  button.type = 'button';
+  button.textContent = 'delete ' + blocked.length + ' example' + (blocked.length === 1 ? '' : 's') + ' too';
+  button.addEventListener('click', async () => {
+    button.disabled = true;
+    note.textContent = 'arcod check…';
+    note.className = 'note pending';
+    try {
+      const body = await state.backend.deleteOp({
+        nodeId: node.id,
+        env: state.data.env,
+        cascade: blocked.map((entry) => entry.name),
+      });
+      if (!body.ok) {
+        note.textContent = body.error || 'rejected';
+        note.className = 'note bad';
+        return;
+      }
+      applyPayload(body.payload);
+      flash('deleted ' + node.id + ' with ' + (body.removedExamples ?? []).length + ' example(s)');
+      const serviceId = node.id.replace(/^(op|job):([^.]+)\..*$/, 'svc:$2');
+      if (state.nodeEls.has(serviceId)) select(serviceId, { scroll: false });
+      else clearSelection();
+    } catch (error) {
+      note.textContent = 'cannot reach the server: ' + error.message;
+      note.className = 'note bad';
+    }
+  });
+  wrap.appendChild(button);
 }
 
 // Rules are removed one at a time, and only after a second click: a rule is a

@@ -123,6 +123,34 @@ Until the loader exists there is nothing for the editor to splice, and inventing
 a second file would be inventing the language. Revisit when `arcod` resolves a
 module to another file.
 
+## E12 · Start from nothing — `done`
+
+E1–E11 all assume a spec exists. Every sample is somebody else's services, so the
+only way to arrive at your own was to delete your way there — and a delete that
+breaks an example is refused, correctly, which leaves the canvas with no exit at
+all.
+
+- `+ spec` (a server started with `--samples`) asks for a name and runs
+  `arcod new <name>` in that directory: the template is the compiler's, not one
+  invented by the canvas;
+- the new spec opens in the same process, and appears in the picker that made it;
+- an existing directory or a name that is a path is refused — `arcod new` will
+  not overwrite, and neither will this.
+
+## E13 · A delete that explains itself — `done`
+
+Deleting an operation that an example calls is refused by `arcod check`
+(`A081: example create_then_move: create is not an operation of TaskBoard`). The
+refusal is right and the answer was unusable: a stack trace instead of a list.
+
+- the callers are found in the tree — a call whose callee is that name — not
+  parsed back out of a diagnostic message;
+- the refusal comes before the file is touched, and names every example;
+- `cascade: [names]` cuts the operation and exactly the examples the caller was
+  told about, in one transaction, in one gate;
+- a name the caller was not given is ignored: the list comes from the refusal,
+  not from the request.
+
 ---
 
 ## Out of scope, on purpose

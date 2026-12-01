@@ -19,6 +19,8 @@ import {
   renameType,
   applyTypeEdit,
   deleteOperation,
+  deleteBlocks,
+  examplesCalling,
   renameOperation,
   validateOperation,
 } from '../src/edit.mjs';
@@ -180,6 +182,44 @@ test('deleting an operation removes its lines and the blank line it left', () =>
   assert.ok(result.text.includes('pong() -> string {'));
   assert.ok(!result.text.includes('GET /v1/ping'));
   assert.ok(result.text.includes('POST /v1/pong'));
+});
+
+test('two blocks go in one transaction, cut from the end', () => {
+  const source = [
+    'service S : http {',
+    '  contract {',
+    '    public op ping() -> string {',
+    '      route: "GET /v1/ping"',
+    '    }',
+    '  }',
+    '',
+    '  examples {',
+    '    example ping_ok {',
+    '      when { let r = ping() }',
+    '    }',
+    '  }',
+    '}',
+    '',
+  ].join('\n');
+  const op = { offset: source.indexOf('    public op ping'), end: source.indexOf('    }', source.indexOf('GET /v1/ping')) + 5 };
+  const example = { offset: source.indexOf('    example ping_ok'), end: source.indexOf('    }', source.indexOf('let r = ping')) + 5 };
+  const result = deleteBlocks(source, [op, example]);
+  assert.ok(!result.text.includes('ping() -> string'));
+  assert.ok(!result.text.includes('example ping_ok'));
+  assert.ok(result.text.includes('examples {'));
+  assert.equal(result.removed.length, 2);
+});
+
+test('examples that call an operation are found in the tree, not in the text', () => {
+  const service = {
+    examples: [
+      { name: 'calls_it', when: [{ kind: 'let', name: 't', expr: { kind: 'call', callee: { kind: 'ident', name: 'create' } } }] },
+      { name: 'other', when: [{ kind: 'let', name: 't', expr: { kind: 'call', callee: { kind: 'ident', name: 'list' } } }] },
+      // A local with the same name is not a reference to the operation.
+      { name: 'shadowed', when: [{ kind: 'let', name: 'create', expr: { kind: 'literal', value: 1 } }] },
+    ],
+  };
+  assert.deepEqual(examplesCalling(service, 'create').map((e) => e.name), ['calls_it']);
 });
 
 test('operation input is validated before the file is touched', () => {

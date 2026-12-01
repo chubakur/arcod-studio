@@ -25,6 +25,8 @@ import {
   applyTypeEdit,
   applyEdit,
   deleteOperation,
+  deleteBlocks,
+  examplesCalling,
   EXPR_FIELDS,
   EXPR_ON_ERROR,
   isEditable,
@@ -616,6 +618,54 @@ async function handleDeleteOp(request) {
 
   const file = resolveSpecPath(fresh);
   const source = readFileSync(file, 'utf8');
+
+  // An example that calls the operation is the usual reason the gate refuses —
+  // and a refusal should say so before the file is touched, not after a write
+  // and a revert. The names come from the tree; the caller may only remove the
+  // ones it was given, so a stray cascade list cannot take out an example the
+  // check was happy with.
+  const callers = examplesCalling(service, parsed.name);
+  if (callers.length > 0) {
+    const requested = Array.isArray(request?.cascade) ? request.cascade.map(String) : [];
+    const approved = callers.filter((example) => requested.includes(example.name));
+    const leftover = callers.filter((example) => !requested.includes(example.name));
+    if (leftover.length > 0) {
+      return {
+        status: 409,
+        body: {
+          ok: false,
+          error:
+            leftover.length +
+            ' example' +
+            (leftover.length === 1 ? '' : 's') +
+            ' call ' +
+            parsed.name +
+            ': ' +
+            leftover.map((e) => e.name).join(', '),
+          blockedBy: leftover.map((example) => ({
+            kind: 'example',
+            name: example.name,
+            line: example.loc?.line ?? null,
+          })),
+        },
+      };
+    }
+    if (approved.length > 0) {
+      let removalAll;
+      try {
+        removalAll = deleteBlocks(source, [member.loc, ...approved.map((e) => e.loc)]);
+      } catch (error) {
+        return { status: 400, body: { ok: false, error: error.message } };
+      }
+      const result = commit(source, file, removalAll.text, wantedEnv(request?.env), 'delete ' + request.nodeId + ' with ' + approved.length + ' example(s)', refsOf(request));
+      if (result.body.ok) {
+        result.body.removed = request.nodeId;
+        result.body.removedExamples = approved.map((e) => e.name);
+      }
+      return result;
+    }
+  }
+
   let removal;
   try {
     removal = deleteOperation(source, member);
@@ -826,6 +876,38 @@ async function handleDeleteRule(request) {
   return result;
 }
 
+// A new spec is the compiler's own template, not one invented here: arcod new
+// decides what a fresh module looks like, and this only says where. Refusing an
+// existing directory is deliberate — a picker that can overwrite is a picker
+// that will.
+async function handleNewSpec(request) {
+  if (!flags.samples) return { status: 400, body: { ok: false, error: 'this server was started without --samples' } };
+  const id = String(request?.id ?? '').trim();
+  if (!/^[a-z][a-z0-9-]{0,40}$/i.test(id)) {
+    return { status: 400, body: { ok: false, error: 'a spec name is letters, digits and dashes: ' + JSON.stringify(id) } };
+  }
+  const root = resolve(flags.samples);
+  const target = join(root, id);
+  if (target !== join(root, id) || !target.startsWith(root + sep)) {
+    return { status: 400, body: { ok: false, error: 'no such spec: ' + id } };
+  }
+  if (existsSync(target)) return { status: 409, body: { ok: false, error: 'a directory named ' + id + ' already exists' } };
+  const made = spawnSync(process.execPath, [arcodBin, 'new', id], { cwd: root, encoding: 'utf8' });
+  if (made.status !== 0) {
+    return { status: 500, body: { ok: false, error: 'arcod new failed: ' + (made.stderr || made.stdout || '').trim().slice(0, 300) } };
+  }
+  try {
+    openSample(id);
+  } catch (error) {
+    return { status: 500, body: { ok: false, error: error.message } };
+  }
+  lastTransaction = null;
+  return {
+    status: 200,
+    body: { ok: true, created: id, changed: true, payload: payloadFor(wantedEnv(request?.env), refsOf(request)) },
+  };
+}
+
 async function handleOpenSample(request) {
   try {
     openSample(request?.id);
@@ -986,6 +1068,7 @@ if (flags.serve) {
           else if (url.pathname === '/api/edit-rule') result = await handleEditRule(body);
           else if (url.pathname === '/api/undo') result = await handleUndo(body);
           else if (url.pathname === '/api/open-sample') result = await handleOpenSample(body);
+          else if (url.pathname === '/api/new-spec') result = await handleNewSpec(body);
           else if (url.pathname === '/api/add-type') result = await handleAddType(body);
           else if (url.pathname === '/api/add-workflow') result = await handleAddWorkflow(body);
           else result = { status: 404, body: { ok: false, error: 'unknown endpoint: ' + url.pathname } };

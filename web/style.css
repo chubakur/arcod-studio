@@ -514,3 +514,13 @@ header .flash {
 header .flash.bad {
   color: #e5534b;
 }
+
+
+/* A spec is a directory, so creating one needs a server. The static build hides
+   the button rather than offering a control that cannot work. */
+#new-spec {
+  display: none;
+}
+#new-spec.on {
+  display: inline-block;
+}

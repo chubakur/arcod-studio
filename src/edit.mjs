@@ -346,10 +346,12 @@ export function addOperation(source, service, input) {
   return { text, operation, added: 'op:' + service.name + '.' + operation.name };
 }
 
-export function deleteOperation(source, member) {
-  if (!member?.loc || member.loc.offset == null) throw new Error('the operation carries no source offsets');
-  let start = source.lastIndexOf('\n', member.loc.offset) + 1;
-  let end = source.indexOf('\n', member.loc.end);
+// One block, whole lines, plus exactly one of the blank lines around it. Used
+// for an operation, an example, anything the AST locates as a declaration.
+export function deleteBlock(source, loc) {
+  if (!loc || loc.offset == null) throw new Error('the block carries no source offsets');
+  let start = source.lastIndexOf('\n', loc.offset) + 1;
+  let end = source.indexOf('\n', loc.end);
   end = end === -1 ? source.length : end + 1;
 
   // Remove the blank line that separated the block from its neighbour — one of
@@ -361,8 +363,46 @@ export function deleteOperation(source, member) {
   if (blankAfter && !blankBefore) end += 1;
   else if (blankBefore && !blankAfter) start -= 1;
 
-  if (start < 0 || end <= start) throw new Error('cannot locate the operation text');
+  if (start < 0 || end <= start) throw new Error('cannot locate the block text');
   return { text: source.slice(0, start) + source.slice(end), removed: source.slice(start, end) };
+}
+
+export function deleteOperation(source, member) {
+  if (!member?.loc || member.loc.offset == null) throw new Error('the operation carries no source offsets');
+  return deleteBlock(source, member.loc);
+}
+
+// Several blocks in one transaction. Offsets come from one AST, so they are cut
+// from the end backwards: a later cut never moves an earlier one.
+export function deleteBlocks(source, locs) {
+  const ordered = [...locs].sort((a, b) => b.offset - a.offset);
+  let text = source;
+  const removed = [];
+  for (const loc of ordered) {
+    const cut = deleteBlock(text, loc);
+    text = cut.text;
+    removed.push(cut.removed);
+  }
+  return { text, removed };
+}
+
+// An example is the usual reason `arcod check` refuses to drop an operation, so
+// the reason is read from the tree instead of parsed back out of a diagnostic
+// message: a call whose callee is that name. Only calls — a local named the same
+// is not a reference to the operation.
+function callsOperation(node, opName) {
+  if (!node || typeof node !== 'object') return false;
+  if (Array.isArray(node)) return node.some((entry) => callsOperation(entry, opName));
+  if (node.kind === 'call' && node.callee?.kind === 'ident' && node.callee.name === opName) return true;
+  for (const [key, value] of Object.entries(node)) {
+    if (key === 'loc' || key === 'kind') continue;
+    if (callsOperation(value, opName)) return true;
+  }
+  return false;
+}
+
+export function examplesCalling(service, opName) {
+  return (service?.examples ?? []).filter((example) => callsOperation(example, opName));
 }
 
 // ------------------------------------------------------- types and workflows

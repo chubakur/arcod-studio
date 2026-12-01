@@ -1,14 +1,14 @@
-import { templateFor } from './templates.js?v=caf5b169';
-import { BIND_ARGS, providerImplements } from './providers.js?v=caf5b169';
-import { builtinRegistry } from './registry.js?v=caf5b169';
-import { CAPABILITIES, capabilityFor, storageKind, storageUse } from './capabilities.js?v=caf5b169';
-import { deployNames, deployProvider } from './deploy.js?v=caf5b169';
-import { CLOUD_PROVIDERS, MANAGED_PROVIDERS, managedEndpoint, managedResource } from './emit/terraform.js?v=caf5b169';
-import { baseType, defaultValue } from './migrate.js?v=caf5b169';
-import { boundsOf, constraintOf, describeViolation, lengthArg, lengthBoundsOf, unknownFormatOf } from './constraints.js?v=caf5b169';
-import { isIsoInstant } from './instant.js?v=caf5b169';
-import { implCollisions, implImportBundle, implSignatureProblems } from './impl.js?v=caf5b169';
-import { VERSIONS, isKnownVersion } from './versions.js?v=caf5b169';
+import { templateFor } from './templates.js?v=7d276bcb';
+import { BIND_ARGS, providerImplements } from './providers.js?v=7d276bcb';
+import { builtinRegistry } from './registry.js?v=7d276bcb';
+import { CAPABILITIES, capabilityFor, storageKind, storageUse } from './capabilities.js?v=7d276bcb';
+import { deployNames, deployProvider } from './deploy.js?v=7d276bcb';
+import { CLOUD_PROVIDERS, MANAGED_PROVIDERS, managedEndpoint, managedResource } from './emit/terraform.js?v=7d276bcb';
+import { baseType, defaultValue } from './migrate.js?v=7d276bcb';
+import { boundsOf, constraintOf, describeViolation, lengthArg, lengthBoundsOf, unknownFormatOf } from './constraints.js?v=7d276bcb';
+import { isIsoInstant } from './instant.js?v=7d276bcb';
+import { implCollisions, implImportBundle, implSignatureProblems } from './impl.js?v=7d276bcb';
+import { VERSIONS, isKnownVersion } from './versions.js?v=7d276bcb';
 const WRITE_OPS = new Set(['set', 'del', 'put', 'push', 'incr', 'decr', 'update', 'write', 'delete']);
 // The HTTP methods a route may name. Anything else (or no method at all)
 // would silently become GET with path "/" in the emitters.

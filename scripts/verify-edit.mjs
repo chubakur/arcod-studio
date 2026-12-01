@@ -4,7 +4,7 @@
 // this proves nothing reaches disk that the compiler has not accepted.
 
 import { execFileSync, spawn } from 'node:child_process';
-import { cpSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { cpSync, existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { dirname, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -293,6 +293,96 @@ try {
   );
   const backType = await post2('/api/rename', { nodeId: 'type:Ticket', name: renamingType.label });
   check('renaming the type back restores the file', backType.status === 200 && readFileSync(specFile, 'utf8') === beforeTypeRename);
+
+  // ---- deleting an operation an example calls: refuse first, then cut both
+  {
+    const delDir = mkdtempSync(join(tmpdir(), 'arcod-studio-del-'));
+    cpSync(SOURCE, delDir, { recursive: true });
+    const delPort = PORT + 700;
+    const delBase = 'http://127.0.0.1:' + delPort;
+    const delChild = spawn(process.execPath, [CLI, delDir, '--serve', String(delPort)], { stdio: 'ignore' });
+    const postAt = async (path, payload) => {
+      const res = await fetch(delBase + path, {
+        method: 'POST',
+        headers: { 'content-type': 'application/json' },
+        body: JSON.stringify(payload),
+      });
+      return { status: res.status, body: await res.json() };
+    };
+    const before = readFileSync(join(delDir, 'main.arc'), 'utf8');
+    try {
+      for (let i = 0; i < 60; i += 1) {
+        try {
+          if ((await fetch(delBase + '/graph.json')).ok) break;
+        } catch {
+          /* not up yet */
+        }
+        await new Promise((r) => setTimeout(r, 150));
+      }
+      const blocked = await postAt('/api/delete-op', { nodeId: 'op:TaskBoard.create' });
+      check('an operation an example calls is not deleted silently', blocked.status === 409, String(blocked.status));
+      check('and the refusal names the examples', (blocked.body.blockedBy ?? []).length > 0, JSON.stringify(blocked.body.blockedBy));
+      check(
+        'the file is untouched by a refusal',
+        readFileSync(join(delDir, 'main.arc'), 'utf8') === before,
+      );
+      const names = (blocked.body.blockedBy ?? []).map((entry) => entry.name);
+      const cut = await postAt('/api/delete-op', { nodeId: 'op:TaskBoard.create', cascade: names });
+      check('the whole cut is accepted when the examples are named', cut.status === 200 && cut.body.ok === true, cut.body.error);
+      const ids = (cut.body.payload?.nodes ?? []).filter((n) => n.kind === 'op').map((n) => n.id);
+      check('the operation is gone', !ids.includes('op:TaskBoard.create'), ids.join(','));
+      check('and so are its examples', (cut.body.removedExamples ?? []).length === names.length);
+      check('what is left still compiles', (cut.body.diagnostics ?? []).every((d) => d.severity !== 'error'));
+    } catch (error) {
+      check('delete harness', false, error.message);
+    } finally {
+      delChild.kill('SIGTERM');
+      rmSync(delDir, { recursive: true, force: true });
+    }
+  }
+
+  // ---- a spec that does not exist yet
+  {
+    const freshRoot = mkdtempSync(join(tmpdir(), 'arcod-studio-new-'));
+    cpSync(SOURCE, join(freshRoot, 'seed'), { recursive: true });
+    const newPort = PORT + 800;
+    const newBase = 'http://127.0.0.1:' + newPort;
+    const newChild = spawn(process.execPath, [CLI, join(freshRoot, 'seed'), '--serve', String(newPort), '--samples', freshRoot], { stdio: 'ignore' });
+    const postAt = async (path, payload) => {
+      const res = await fetch(newBase + path, {
+        method: 'POST',
+        headers: { 'content-type': 'application/json' },
+        body: JSON.stringify(payload),
+      });
+      return { status: res.status, body: await res.json() };
+    };
+    try {
+      for (let i = 0; i < 60; i += 1) {
+        try {
+          if ((await fetch(newBase + '/graph.json')).ok) break;
+        } catch {
+          /* not up yet */
+        }
+        await new Promise((r) => setTimeout(r, 150));
+      }
+      const made = await postAt('/api/new-spec', { id: 'billing' });
+      check('a spec can be created from the canvas', made.status === 200 && made.body.created === 'billing', made.body.error);
+      check('with the compiler template, not an invented one', existsSync(join(freshRoot, 'billing', 'main.arc')));
+      check('and it compiles', (made.body.diagnostics ?? []).every((d) => d.severity !== 'error'));
+      check('the picture is the new spec', made.body.payload?.sample === 'billing');
+      check(
+        'creating over an existing spec is refused',
+        (await postAt('/api/new-spec', { id: 'billing' })).status === 409,
+      );
+      check('a name that is a path is refused', (await postAt('/api/new-spec', { id: '../x' })).status === 400);
+      check('an empty name is refused', (await postAt('/api/new-spec', { id: '' })).status === 400);
+    } catch (error) {
+      check('new spec harness', false, error.message);
+    } finally {
+      newChild.kill('SIGTERM');
+      rmSync(freshRoot, { recursive: true, force: true });
+    }
+  }
 
   // ---- a directory of specs: one server, the picker in the header
   {

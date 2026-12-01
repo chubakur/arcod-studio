@@ -38,11 +38,18 @@ test('the in-tab backend refuses what the compiler refuses', { skip }, async () 
   const { createStaticBackend } = await import('../web/static-backend.mjs');
   const backend = createStaticBackend({ source: readFileSync(SOURCE, 'utf8'), name: 'main.arc' });
   const before = backend.text;
+  // Refused before the text changes: an example calls it, and the refusal names
+  // the examples so the caller can decide whether to take them too.
   const result = await backend.deleteOp({ nodeId: 'op:TaskBoard.create' });
   assert.equal(result.ok, false);
-  assert.equal(result.reverted, true);
-  assert.match(result.error, /A081|not an operation/);
+  assert.equal(result.blockedBy.length, 3);
+  assert.match(result.error, /example/);
   assert.equal(backend.text, before, 'the text must be exactly what it was');
+
+  const cut = await backend.deleteOp({ nodeId: 'op:TaskBoard.create', cascade: result.blockedBy.map((e) => e.name) });
+  assert.equal(cut.ok, true, cut.error);
+  assert.ok(!backend.text.includes('op create('));
+  assert.equal(cut.removedExamples.length, 3);
 });
 
 test('a valid clause edit lands and a broken one does not', { skip }, async () => {

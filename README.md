@@ -270,6 +270,18 @@ block that spans lines is refused: with no reliable end there is nothing honest
 to splice.
 A half-editable inspector that quietly drops a clause is worse than a viewer.
 
+## Starting from nothing
+
+A spec is a directory with a `main.arc`. With `--samples` the header also offers
+`+ spec`, which runs `arcod new <name>` in that directory and opens the result:
+the template is the compiler's, so a spec created here is a spec the tool made.
+Without a server there is no directory to write to — use `arcod new` yourself and
+open the file.
+
+Deleting an operation that an example calls is refused, and the refusal names the
+examples instead of quoting a diagnostic. `delete … and the examples too` cuts
+both in one transaction: the whole cut passes `arcod check` or nothing changes.
+
 ## A directory of specs
 
 `--samples <dir>` turns the header's `spec` picker on: every subdirectory with a
