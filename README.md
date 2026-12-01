@@ -240,8 +240,15 @@ Every accepted transaction reports what it replaced — `result != null → resu
 null && result.id != null` — because a splice you cannot see is a splice you have
 to trust. It is the same transaction, described, not a second copy of the file.
 
-Still read-only, on purpose: the *body* of an invariant or an `atomic` block (they
-can be removed, not rewritten).
+An **invariant** body and an **atomic** step list are editable too, and here the
+compiler's ranges are not to be trusted: a *call* expression carries a range that
+stops at the callee, so `once(read, by: id, else: Gone)` would look like `once`.
+The body is therefore read off the line — keyword, name, then what follows the
+colon up to the end of the line, minus a trailing comment — and replaced there.
+That also keeps the named arguments: the AST rendering `once(read, id, Gone)`
+would quietly drop `by:` and `else:` on the way back into the file. An atomic
+block that spans lines is refused: with no reliable end there is nothing honest
+to splice.
 A half-editable inspector that quietly drops a clause is worse than a viewer.
 
 ## What is on the canvas

@@ -15,6 +15,7 @@ import {
   addRule,
   applyClauseEdit,
   applyOnErrorEdit,
+  applyRuleBodyEdit,
   deleteRule,
   addService,
   applyEdit,
@@ -367,6 +368,30 @@ export function createStaticBackend({ source, name = 'main.arc' }) {
       }
       return Promise.resolve(commit(removal.text, env, { removed: removal.removed }));
     },
+    editRule(request) {
+      const { serviceName, rule, value, env } = request ?? {};
+      let ast;
+      try {
+        ast = currentAst();
+      } catch (error) {
+        return Promise.resolve({ status: 500, body: { ok: false, error: 'the spec does not parse: ' + error.message } });
+      }
+      const service = (ast.services ?? []).find((s) => s.name === serviceName);
+      if (!service) return Promise.resolve({ status: 404, body: { ok: false, error: 'no such service: ' + serviceName } });
+      const label = (r) => (r.path ? (r.kind ? r.kind + ' ' : '') + r.path : (r.name ?? r.kind));
+      const wanted = (service.rules ?? []).filter((r) => label(r) === String(rule ?? '').trim());
+      if (wanted.length !== 1) return Promise.resolve(fail('this service has no single rule "' + rule + '"'));
+      let edited;
+      try {
+        edited = applyRuleBodyEdit(text, wanted[0], value);
+      } catch (error) {
+        return Promise.resolve(fail(error.message));
+      }
+      if (!edited.changed) {
+        return Promise.resolve({ status: 200, body: { ok: true, changed: false, payload: payloadFor(env ?? view.env, view.refs) } });
+      }
+      return Promise.resolve(commit(edited.text, env, { before: edited.before, after: edited.after }));
+    },
     setSource(next, nextName) {
       text = String(next ?? '');
       if (nextName) fileName = nextName;
@@ -388,6 +413,7 @@ export function createStaticBackend({ source, name = 'main.arc' }) {
     addService: unwrap(raw.addService),
     editType: unwrap(raw.editType),
     addRule: unwrap(raw.addRule),
+    editRule: unwrap(raw.editRule),
     deleteRule: unwrap(raw.deleteRule),
   };
   // A spread copies a getter's value, not the getter: the text has to be read

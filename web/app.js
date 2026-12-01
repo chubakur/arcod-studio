@@ -1681,6 +1681,13 @@ function rulesSection(node) {
     armed = null;
   };
 
+  // An invariant body is an expression and an atomic body is a step list; a
+  // unique or an index rule has no body, so it only gets the chip.
+  for (const info of node.details.ruleBodies ?? []) {
+    if (info.body == null) continue;
+    wrap.appendChild(ruleBodyRow(node, info));
+  }
+
   for (const rule of node.details.rules) {
     const chip = document.createElement('button');
     chip.className = 'chip chip-button';
@@ -1738,6 +1745,106 @@ function changeText(before, after) {
     return value.length > 60 ? '…' + value.slice(-58) : value;
   };
   return clip(before) + ' → ' + clip(after);
+}
+
+function ruleBodyRow(node, info) {
+  const box = document.createElement('div');
+  box.className = 'edit-wrap';
+  box.dataset.field = 'rule-body';
+  box.dataset.rule = info.label;
+
+  const row = document.createElement('div');
+  row.className = 'row edit wide';
+  const key = document.createElement('span');
+  key.className = 'k';
+  key.textContent = info.kind === 'atomic' ? info.name + ' { }' : info.name;
+  const value = document.createElement('span');
+  value.className = 'v';
+
+  const input = document.createElement('input');
+  input.className = 'expr-input';
+  input.spellcheck = false;
+  input.value = info.body;
+  input.setAttribute('aria-label', info.kind + ' ' + info.name);
+  input.placeholder = info.kind === 'atomic' ? 'get; del' : 'once(read, by: id, else: Gone)';
+
+  const save = document.createElement('button');
+  save.className = 'save';
+  save.type = 'button';
+  save.textContent = 'save';
+  save.disabled = true;
+
+  const note = document.createElement('div');
+  note.className = 'note';
+
+  value.appendChild(input);
+  value.appendChild(save);
+  row.appendChild(key);
+  row.appendChild(value);
+  box.appendChild(row);
+  box.appendChild(note);
+
+  const refresh = () => {
+    const current = input.value.trim();
+    const dirty = current !== info.body.trim();
+    save.disabled = !current || !dirty;
+    note.className = 'note';
+    if (!current) {
+      note.className = 'note bad';
+      note.textContent = info.kind === 'atomic' ? 'an atomic block needs at least one step' : 'an invariant needs an expression';
+      return;
+    }
+    note.textContent = dirty ? 'will write  ' + (info.kind === 'atomic' ? '{ ' + current + ' }' : current) : '';
+  };
+
+  input.addEventListener('input', refresh);
+  input.addEventListener('keydown', (event) => {
+    if (event.key === 'Enter' && !save.disabled) {
+      event.preventDefault();
+      commit(input.value.trim());
+    } else if (event.key === 'Escape') {
+      input.value = info.body;
+      refresh();
+    }
+  });
+  save.addEventListener('click', () => commit(input.value.trim()));
+
+  async function commit(next) {
+    save.disabled = true;
+    input.disabled = true;
+    note.className = 'note pending';
+    note.textContent = 'arcod check…';
+    try {
+      const body = await state.backend.editRule({
+        serviceName: node.id.replace(/^svc:/, ''),
+        rule: info.label,
+        value: next,
+        env: state.data.env,
+      });
+      if (!body.ok) {
+        input.disabled = false;
+        save.disabled = false;
+        note.textContent = body.error || 'edit rejected';
+        note.className = 'note bad';
+        return;
+      }
+      applyPayload(body.payload);
+      select(node.id, { scroll: false });
+      const fresh = document.querySelector('.edit-wrap[data-rule="' + info.label + '"] .note');
+      if (fresh) {
+        fresh.textContent = body.changed ? 'saved · ' + changeText(body.before, body.after) : 'unchanged';
+        fresh.className = 'note good';
+      }
+    } catch (error) {
+      input.disabled = false;
+      save.disabled = false;
+      note.textContent = 'cannot reach the server: ' + error.message;
+      note.className = 'note bad';
+    }
+  }
+
+  refresh();
+  return box;
 }
 
 function section(heading, nodes) {

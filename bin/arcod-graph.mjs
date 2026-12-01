@@ -16,6 +16,7 @@ import {
   addRule,
   applyClauseEdit,
   applyOnErrorEdit,
+  applyRuleBodyEdit,
   deleteRule,
   addService,
   applyTypeEdit,
@@ -681,6 +682,43 @@ async function handleDeleteRule(request) {
   return result;
 }
 
+async function handleEditRule(request) {
+  const { serviceName, rule, value, env } = request ?? {};
+  if (!serviceName) return { status: 400, body: { ok: false, error: 'serviceName is required' } };
+
+  let fresh;
+  try {
+    fresh = compileAst();
+  } catch (error) {
+    return { status: 500, body: { ok: false, error: 'compiler failed: ' + error.message } };
+  }
+  const service = (fresh.services ?? []).find((s) => s.name === serviceName);
+  if (!service) return { status: 404, body: { ok: false, error: 'no such service: ' + serviceName } };
+
+  const label = (r) => (r.path ? (r.kind ? r.kind + ' ' : '') + r.path : (r.name ?? r.kind));
+  const wanted = (service.rules ?? []).filter((r) => label(r) === String(rule ?? '').trim());
+  if (wanted.length === 0) return { status: 400, body: { ok: false, error: 'this service has no rule "' + rule + '"' } };
+  if (wanted.length > 1) return { status: 400, body: { ok: false, error: 'two rules read as "' + rule + '" — edit them in your editor' } };
+
+  const file = resolveSpecPath(fresh);
+  const source = readFileSync(file, 'utf8');
+  let edited;
+  try {
+    edited = applyRuleBodyEdit(source, wanted[0], value);
+  } catch (error) {
+    return { status: 400, body: { ok: false, error: error.message } };
+  }
+  if (!edited.changed) {
+    return { status: 200, body: { ok: true, changed: false, payload: payloadFor(wantedEnv(env)) } };
+  }
+  const result = commit(source, file, edited.text, wantedEnv(env));
+  if (result.body.ok) {
+    result.body.before = edited.before;
+    result.body.after = edited.after;
+  }
+  return result;
+}
+
 function wantedEnv(env) {
   return env && env !== 'all' && environments.includes(env) ? env : 'all';
 }
@@ -715,6 +753,7 @@ if (flags.serve) {
           else if (url.pathname === '/api/edit-type') result = await handleEditType(body);
           else if (url.pathname === '/api/add-rule') result = await handleAddRule(body);
           else if (url.pathname === '/api/delete-rule') result = await handleDeleteRule(body);
+          else if (url.pathname === '/api/edit-rule') result = await handleEditRule(body);
           else result = { status: 404, body: { ok: false, error: 'unknown endpoint: ' + url.pathname } };
         } catch (error) {
           result = { status: 400, body: { ok: false, error: error.message } };

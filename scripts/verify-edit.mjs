@@ -241,6 +241,59 @@ try {
   const backSvc = await post2('/api/rename', { nodeId: 'svc:' + svcNode.label + 'Api', name: svcNode.label });
   check('renaming it back restores the file', backSvc.status === 200 && readFileSync(specFile, 'utf8') === beforeSvc);
 
+  // ---- invariant and atomic bodies: a second spec, because these clauses only
+  // exist there, and the compiler's range for a call is the one that lies.
+  {
+    const rulesDir = mkdtempSync(join(tmpdir(), 'arcod-studio-rules-'));
+    cpSync(resolve(ROOT, '..', 'arcod', 'examples', 'onetimemessage'), rulesDir, { recursive: true });
+    const rulesPort = PORT + 400;
+    const rulesBase = 'http://127.0.0.1:' + rulesPort;
+    const rulesChild = spawn(process.execPath, [CLI, rulesDir, '--serve', String(rulesPort)], { stdio: 'ignore' });
+    const postRules = async (path, body) => {
+      const res = await fetch(rulesBase + path, {
+        method: 'POST',
+        headers: { 'content-type': 'application/json' },
+        body: JSON.stringify(body),
+      });
+      return { status: res.status, body: await res.json() };
+    };
+    try {
+      for (let i = 0; i < 60; i += 1) {
+        try {
+          if ((await fetch(rulesBase + '/graph.json')).ok) break;
+        } catch {
+          /* not up yet */
+        }
+        await new Promise((r) => setTimeout(r, 150));
+      }
+      const rulesFile = join(rulesDir, 'main.arc');
+      const beforeRules = readFileSync(rulesFile, 'utf8');
+      const inv = await postRules('/api/edit-rule', {
+        serviceName: 'OneTimeMessage',
+        rule: 'read.at_most_once',
+        value: 'once(read, by: id, else: Gone) && read != null',
+      });
+      check('an invariant body can be rewritten', inv.status === 200 && inv.body.ok === true, inv.body.error);
+      check('the invariant keeps its named arguments', readFileSync(rulesFile, 'utf8').includes('by: id, else: Gone) && read != null'));
+      check('one line changed for the invariant', diffLines(beforeRules, readFileSync(rulesFile, 'utf8')).length === 1);
+      const atom = await postRules('/api/edit-rule', { serviceName: 'OneTimeMessage', rule: 'read', value: 'del; get' });
+      check('atomic steps can be reordered', atom.status === 200 && atom.body.before === 'get; del' && atom.body.after === 'del; get', atom.body.error);
+      check(
+        'a step that is not an operation is refused',
+        (await postRules('/api/edit-rule', { serviceName: 'OneTimeMessage', rule: 'read', value: 'get; 2x' })).status === 400,
+      );
+      check(
+        'a step the checker rejects is reverted',
+        (await postRules('/api/edit-rule', { serviceName: 'OneTimeMessage', rule: 'read', value: 'get; del; put' })).status === 422,
+      );
+    } catch (error) {
+      check('rules harness', false, error.message);
+    } finally {
+      rulesChild.kill('SIGTERM');
+      rmSync(rulesDir, { recursive: true, force: true });
+    }
+  }
+
   // ---- an on error handler is a pair: the error and its expression
   const handlerNode = graph.nodes.find((n) => (n.details?.onErrors ?? []).length > 0);
   const handler = handlerNode.details.onErrors[0];

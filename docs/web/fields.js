@@ -4,7 +4,7 @@
 // the vocabulary the compiler knows, effects from the capability table the
 // compiler itself reads. Nothing here guesses — it points at the same facts
 // \`arcod check\` will judge.
-import { CAPABILITIES } from './vendor/arcod/capabilities.js?v=eae54630';
+import { CAPABILITIES } from './vendor/arcod/capabilities.js?v=b18937aa';
 
 export const METHODS = ['GET', 'POST', 'PUT', 'PATCH', 'DELETE'];
 

@@ -12,6 +12,8 @@ import {
   applyOnErrorEdit,
   deleteRule,
   renameService,
+  ruleBody,
+  applyRuleBodyEdit,
   applyTypeEdit,
   deleteOperation,
   renameOperation,
@@ -575,4 +577,66 @@ test('a reference inside a comment is refused, not rewritten', () => {
 test('a bad service name is refused before anything is spliced', () => {
   const { source, ast } = serviceRenameFixture(RENAME_SOURCE);
   assert.throws(() => renameService(source, ast.services[0], '2x', ast), /identifier/);
+});
+
+// -------------------------------------------------------------- rule bodies
+const RULE_BODY_SOURCE = [
+  'service Once : http {',
+  '  rules {',
+  '    invariant read.once: once(read, by: id, else: Gone)',
+  '    atomic read { get; del }',
+  '  }',
+  '}',
+  '',
+].join('\n');
+
+const bodyFixture = () => ({
+  invariant: { kind: 'invariant', name: 'read.once', expr: { kind: 'call' }, loc: { line: 3 } },
+  atomic: { kind: 'atomic', name: 'read', steps: ['get', 'del'], loc: { line: 4 } },
+});
+
+test('an invariant body is read off the line, names and all', () => {
+  // exprText drops "by:" and "else:"; the canvas must not, or an edit would
+  // rewrite the spec behind the author's back.
+  assert.equal(ruleBody(RULE_BODY_SOURCE, bodyFixture().invariant).text, 'once(read, by: id, else: Gone)');
+});
+
+test('an atomic body is the list between the braces', () => {
+  assert.equal(ruleBody(RULE_BODY_SOURCE, bodyFixture().atomic).text, 'get; del');
+});
+
+test('an invariant body is replaced in place, its comment kept', () => {
+  const source = RULE_BODY_SOURCE.replace('else: Gone)', 'else: Gone) // keep me');
+  const result = applyRuleBodyEdit(source, bodyFixture().invariant, 'once(read, by: id, else: Gone) && read != null');
+  assert.equal(result.changed, true);
+  assert.equal(
+    result.text.split('\n')[2],
+    '    invariant read.once: once(read, by: id, else: Gone) && read != null // keep me',
+  );
+});
+
+test('atomic steps are normalised, checked and refused when nonsense', () => {
+  const result = applyRuleBodyEdit(RULE_BODY_SOURCE, bodyFixture().atomic, 'del, get');
+  assert.equal(result.text.split('\n')[3], '    atomic read { del; get }');
+  assert.throws(() => applyRuleBodyEdit(RULE_BODY_SOURCE, bodyFixture().atomic, 'get; 2x'), /not an operation name/);
+  assert.throws(() => applyRuleBodyEdit(RULE_BODY_SOURCE, bodyFixture().atomic, '  '), /cannot be empty/);
+});
+
+test('an edit that changes nothing is reported as unchanged', () => {
+  assert.equal(applyRuleBodyEdit(RULE_BODY_SOURCE, bodyFixture().atomic, 'get; del').changed, false);
+});
+
+test('a rule that spans lines is refused instead of half-spliced', () => {
+  const source = [
+    'service Once : http {',
+    '  rules {',
+    '    atomic read {',
+    '      get',
+    '      del',
+    '    }',
+    '  }',
+    '}',
+    '',
+  ].join('\n');
+  assert.throws(() => ruleBody(source, { kind: 'atomic', name: 'read', steps: [], loc: { line: 3 } }), /spans lines/);
 });

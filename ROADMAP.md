@@ -49,7 +49,7 @@ Only operations can be renamed today; a service name is referenced from `call:`,
   a comment (the splice would not be one range any more);
 - exactly one line changes per reference; the checker gates the rest.
 
-## E4 · Invariant and atomic bodies — `todo`
+## E4 · Invariant and atomic bodies — `done`
 
 Both are removable but not rewritable, which is half a feature.
 

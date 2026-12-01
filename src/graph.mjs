@@ -1,3 +1,5 @@
+import { ruleBody } from './edit.mjs';
+
 // AST -> graph model. The .arc text stays the source of truth: this module only
 // projects the canonical AST into nodes/edges for the visual canvas. No state of
 // its own, no schema to keep in sync — build it again from the AST at any time.
@@ -23,6 +25,30 @@ export function buildGraph(ast, opts = {}) {
   const groups = new Map();
   const file = ast.file ?? '<input>';
   const declaredTypes = new Set((ast.types ?? []).map((t) => t.name));
+
+  // The canvas must show the expression the author wrote, not a normalised
+  // rendering: exprText drops argument names, so `once(read, by: id, else: Gone)`
+  // comes back as `once(read, id, Gone)`. Editing that would rewrite the spec.
+  // The invariant body as written: the compiler's range for a call stops at the
+  // callee, so the line is the source of truth here too.
+  const invariantBody = (rule) => {
+    if (source) {
+      try {
+        return ruleBody(source, rule).text;
+      } catch {
+        /* fall through to the AST rendering */
+      }
+    }
+    return exprText(rule.expr);
+  };
+
+  const sourceText = (expr) => {
+    const loc = expr?.loc;
+    if (source && loc && loc.offset != null && loc.end <= source.length) {
+      return source.slice(loc.offset, loc.end);
+    }
+    return exprText(expr);
+  };
 
   const addNode = (node) => {
     if (!node?.id) return null;
@@ -120,9 +146,15 @@ export function buildGraph(ast, opts = {}) {
       details: {
         roles: svc.roles ?? [],
         // A rule reads as the author wrote it: `unique Task.title`, not `unique`.
-        rules: (svc.rules ?? []).map((r) =>
-          r.path ? (r.kind ? r.kind + ' ' : '') + r.path : (r.name ?? r.kind),
-        ),
+        rules: (svc.rules ?? []).map((r) => ruleLabel(r)),
+        // The body of an invariant is an expression and the body of an atomic is
+        // a step list; both are editable as text, so they are projected as text.
+        ruleBodies: (svc.rules ?? []).map((r) => ({
+          kind: r.kind,
+          name: r.name ?? r.path ?? r.kind,
+          label: ruleLabel(r),
+          body: r.kind === 'atomic' ? (r.steps ?? []).join('; ') : r.kind === 'invariant' ? invariantBody(r) : null,
+        })),
         effects: svc.effects?.allow ?? [],
         meta: svc.meta ?? {},
       },
@@ -438,6 +470,10 @@ function literalText(value) {
     default:
       return value.kind ?? '';
   }
+}
+
+export function ruleLabel(rule) {
+  return rule.path ? (rule.kind ? rule.kind + ' ' : '') + rule.path : (rule.name ?? rule.kind);
 }
 
 function clauseText(clause) {

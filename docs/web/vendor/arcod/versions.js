@@ -1,7 +1,7 @@
 // Language-version migration engine. The language has one public version today
 // (0.1.0); this module is the seam where future version bumps get their rewrite
 // rules, so `arcod upgrade` stays a single, tested path.
-import { parse } from './parser.js?v=eae54630';
+import { parse } from './parser.js?v=b18937aa';
 export const LANG_VERSION = '0.1.0';
 // Ordered list of supported language versions (oldest first).
 export const VERSIONS = ['0.1.0'];

@@ -456,6 +456,87 @@ export function addService(source, ast, input) {
   const base = source.endsWith('\n') ? source : source + '\n';
   return { text: base + '\n' + block + '\n', added: 'svc:' + service.name, service };
 }
+// ------------------------------------------------------------- rule bodies
+// An invariant body is an expression and an atomic body is a step list. The
+// compiler does not give a *call* expression a range that covers the call — its
+// loc stops at the callee — so the body is read off the line instead: keyword,
+// name, then everything after the colon (or between the braces) up to the end of
+// the line, minus a trailing comment. A rule that spans lines is refused: with no
+// reliable end there is nothing honest to splice.
+export function ruleBody(source, rule) {
+  if (!rule || (rule.kind !== 'invariant' && rule.kind !== 'atomic')) {
+    throw new Error('only an invariant or an atomic block has an editable body');
+  }
+  const lineNo = (rule.loc?.line ?? 1) - 1;
+  const lines = source.split('\n');
+  const line = lines[lineNo];
+  if (line == null) throw new Error('cannot find the line of this rule');
+  let lineStart = 0;
+  for (let i = 0; i < lineNo; i += 1) lineStart += lines[i].length + 1;
+  const indent = /^[ \t]*/.exec(line)[0];
+  const rest = line.slice(indent.length);
+  const name = rule.name ?? '';
+  const nameAt = rule.kind.length + 1;
+  if (!rest.startsWith(rule.kind + ' ') || !rest.startsWith(name, nameAt)) {
+    throw new Error('cannot find "' + rule.kind + ' ' + name + '" on line ' + (lineNo + 1) + ' — edit it in your editor');
+  }
+  const head = nameAt + name.length;
+
+  if (rule.kind === 'atomic') {
+    const open = rest.indexOf('{', head);
+    const close = rest.lastIndexOf('}');
+    if (open === -1 || close === -1 || close < open) {
+      throw new Error('an atomic block that spans lines is read-only here — edit it in your editor');
+    }
+    const start = lineStart + indent.length + open + 1;
+    const end = lineStart + indent.length + close;
+    return { start, end, text: source.slice(start, end).trim() };
+  }
+
+  const colon = rest.indexOf(':', head);
+  if (colon === -1) throw new Error('this invariant has no ":" — edit it in your editor');
+  let start = lineStart + indent.length + colon + 1;
+  while (source[start] === ' ' || source[start] === '\t') start += 1;
+  let end = lineStart + line.length;
+  const comment = line.indexOf('//', start - lineStart);
+  if (comment !== -1 && !insideString(line, comment)) end = lineStart + comment;
+  while (end > start && /\s/.test(source[end - 1])) end -= 1;
+  if (end <= start) throw new Error('this invariant has an empty body — edit it in your editor');
+  return { start, end, text: source.slice(start, end) };
+}
+
+function insideString(line, at) {
+  let quote = null;
+  for (let i = 0; i < at; i += 1) {
+    const char = line[i];
+    if (quote) {
+      if (char === '\\') i += 1;
+      else if (char === quote) quote = null;
+    } else if (char === '"' || char === "'") {
+      quote = char;
+    }
+  }
+  return quote !== null;
+}
+
+export function applyRuleBodyEdit(source, rule, value) {
+  const range = ruleBody(source, rule);
+  const text = String(value ?? '').trim();
+  if (!text) throw new Error('a body cannot be empty — remove the rule instead');
+  if (rule.kind === 'atomic') {
+    const steps = text.split(/[;,]/).map((s) => s.trim()).filter(Boolean);
+    const bad = steps.find((s) => !IDENT.test(s));
+    if (bad) throw new Error('"' + bad + '" is not an operation name');
+    if (steps.length === 0) throw new Error('an atomic block needs at least one step');
+    const joined = steps.join('; ');
+    if (joined === range.text) return { text: source, changed: false, before: range.text, after: joined };
+    return { text: source.slice(0, range.start) + ' ' + joined + ' ' + source.slice(range.end), changed: true, before: range.text, after: joined };
+  }
+  if (!looksLikeExpression(text)) throw new Error('an invariant is one expression: once(read, by: id, else: Gone)');
+  if (text === range.text) return { text: source, changed: false, before: range.text, after: text };
+  return { text: source.slice(0, range.start) + text + source.slice(range.end), changed: true, before: range.text, after: text };
+}
+
 // A type definition is a range the compiler already told us: the RHS of
 // `type X = …` carries its own Loc. Comments inside it are the one thing a
 // whole-range replace would silently drop, so such a type is refused instead of
