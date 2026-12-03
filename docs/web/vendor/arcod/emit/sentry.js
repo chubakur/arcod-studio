@@ -1,6 +1,6 @@
 // Sentry error reporting for the generated Node service.
 // The emitted source is spliced by the service template; see src/emit/service.ts.
-import { providerFor } from '../providers.js?v=2b0fd589';
+import { providerFor } from '../providers.js?v=b4eee81c';
 // The runtime half of the errors capability. It reads the DSN the bind put in
 // the environment and posts Sentry envelopes with fetch; nothing is imported.
 export function sentrySource(options) {

@@ -174,6 +174,22 @@ Verified: 126 unit tests, 124 e2e checks (add → edit → rename → delete lea
 file byte for byte), the panel driven in a browser (add `ui_probe`, edit the
 assertion, delete it, selection back on the service, 0 exceptions).
 
+## E15 · A project in the tab, exported as a directory — `done`
+
+The online build could edit a spec but never start one: `+ spec` is a server
+feature (`arcod new` writes to disk), and Pages has no disk.
+
+- `+ project` builds the scaffold in the tab from the vendored `specSource` —
+  the compiler's template, not a copy — and runs the same check before the text
+  becomes the page's spec;
+- the two files next to `main.arc` are captured from the CLI at build time, and
+  the build fails if the vendored template stops reproducing `arcod new`;
+- `export zip` writes `<name>/main.arc` (as edited), `.gitignore` and
+  `impl/README.md` with a store-only zip writer (`src/zip.mjs`, no deps).
+
+Proof: the exported archive is byte-identical to `arcod new todo-list`, and
+`arcod check` on the unzipped directory says `0 error(s)`. 132 unit tests.
+
 ---
 
 ## Out of scope, on purpose

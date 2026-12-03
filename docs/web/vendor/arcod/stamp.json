@@ -1,10 +1,11 @@
 {
-  "builtAt": "2026-12-03T06:54:17.434Z",
+  "builtAt": "2026-12-03T11:51:48.393Z",
   "source": "/Users/chubakur/projects/arcod",
-  "modules": 39,
+  "modules": 40,
   "entries": [
     "parser.js",
     "check.js",
-    "fmt.js"
+    "fmt.js",
+    "new.js"
   ]
 }

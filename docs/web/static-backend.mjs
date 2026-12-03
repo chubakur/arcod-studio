@@ -6,10 +6,10 @@
 // disk, or run a process. So a check here is a spec-only check, and a save is a
 // download.
 
-import { parse } from './vendor/arcod/parser.js?v=2b0fd589';
-import { check } from './vendor/arcod/check.js?v=2b0fd589';
-import { buildGraph } from '../src/graph.mjs?v=2b0fd589';
-import { layoutGraph } from '../src/layout.mjs?v=2b0fd589';
+import { parse } from './vendor/arcod/parser.js?v=b4eee81c';
+import { check } from './vendor/arcod/check.js?v=b4eee81c';
+import { buildGraph } from '../src/graph.mjs?v=b4eee81c';
+import { layoutGraph } from '../src/layout.mjs?v=b4eee81c';
 import {
   addOperation,
   addRule,
@@ -36,7 +36,7 @@ import {
   renameService,
   renameType,
   spliceModule,
-} from '../src/edit.mjs?v=2b0fd589';
+} from '../src/edit.mjs?v=b4eee81c';
 
 // W018 says "this operation has no body"; in a browser there are no impl files
 // to look at, so it would fire on every templated operation and mean nothing.
@@ -49,6 +49,9 @@ export function createStaticBackend({ source, name = 'main.arc' }) {
   let lastTransaction = null;
   const undoState = () => (lastTransaction ? { available: true, label: lastTransaction.label } : { available: false, label: null });
   let fileName = name;
+  // The project a spec in this tab belongs to. A sample opened from disk has
+  // none; one created here does, and that is the name its export uses.
+  let project = null;
   // What the canvas is currently looking at. An edit answers with a payload, and
   // that payload has to be in the same view the user was in — otherwise saving a
   // clause would silently drop the reference layer.
@@ -174,6 +177,47 @@ export function createStaticBackend({ source, name = 'main.arc' }) {
 
   const raw = {
     mode: 'static',
+    // The compiler's template, in the tab: the page cannot run `arcod new`, so it
+    // builds the same bytes from the vendored specSource and runs the same check
+    // before the text becomes what the canvas is looking at.
+    async newProject(request) {
+      const { name } = request ?? {};
+      let source;
+      try {
+        const { specSource, isValidName } = await import('./vendor/arcod/new.js?v=b4eee81c');
+        const slug = String(name ?? '').trim().toLowerCase();
+        if (!isValidName(slug)) {
+          return { status: 400, body: { ok: false, error: 'a project name starts with a letter and holds a-z, 0-9, - or _: todo-list' } };
+        }
+        source = specSource(slug, new Date().toISOString().slice(0, 10));
+        fileName = slug + '.arc';
+      } catch (error) {
+        return { status: 400, body: { ok: false, error: error.message } };
+      }
+      let ast;
+      try {
+        ast = parse(source, fileName);
+      } catch (error) {
+        return { status: 422, body: { ok: false, error: 'the compiler template does not parse: ' + error.message } };
+      }
+      const errors = runCheck(ast).filter((d) => d.severity === 'error');
+      if (errors.length > 0) {
+        return { status: 422, body: { ok: false, error: 'the compiler template does not check — ' + errors[0].code + ': ' + errors[0].message } };
+      }
+      text = source;
+      project = fileName.replace(/\.arc$/, '');
+      lastTransaction = null;
+      emit();
+      return {
+        status: 201,
+        body: {
+          ok: true,
+          created: project,
+          files: ['main.arc', '.gitignore', 'impl/README.md'],
+          payload: payloadFor('all', 'auto'),
+        },
+      };
+    },
     subscribe(listener) {
       listeners.add(listener);
       return () => listeners.delete(listener);
@@ -606,6 +650,7 @@ export function createStaticBackend({ source, name = 'main.arc' }) {
     rename: unwrap(raw.rename),
     addOp: unwrap(raw.addOp),
     deleteOp: unwrap(raw.deleteOp),
+    newProject: unwrap(raw.newProject),
     addExample: unwrap(raw.addExample),
     deleteExample: unwrap(raw.deleteExample),
     editExample: unwrap(raw.editExample),
@@ -622,5 +667,6 @@ export function createStaticBackend({ source, name = 'main.arc' }) {
   // live or the canvas would keep rendering the spec it started with.
   Object.defineProperty(backend, 'text', { get: () => text, enumerable: true });
   Object.defineProperty(backend, 'name', { get: () => fileName, enumerable: true });
+  Object.defineProperty(backend, 'project', { get: () => project, enumerable: true });
   return backend;
 }

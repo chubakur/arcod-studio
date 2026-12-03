@@ -52,6 +52,23 @@ test('the in-tab backend refuses what the compiler refuses', { skip }, async () 
   assert.equal(cut.removedExamples.length, 3);
 });
 
+test('a project can be created in the tab from the compiler template', { skip }, async () => {
+  const { createStaticBackend } = await import('../web/static-backend.mjs');
+  const backend = createStaticBackend({ source: readFileSync(SOURCE, 'utf8'), name: 'main.arc' });
+  const made = await backend.newProject({ name: 'Todo-List' });
+  assert.equal(made.ok, true, made.error);
+  assert.equal(made.created, 'todo-list');
+  assert.equal(backend.name, 'todo-list.arc', 'the tab is looking at the new spec');
+  assert.ok(backend.text.startsWith('module todo_list @0.1.0 {'));
+  assert.deepEqual(made.files, ['main.arc', '.gitignore', 'impl/README.md']);
+  assert.ok(made.payload.nodes.length > 0);
+  assert.equal(made.payload.diagnostics.filter((d) => d.severity === 'error').length, 0);
+
+  const bad = await backend.newProject({ name: '../etc' });
+  assert.equal(bad.ok, false);
+  assert.match(bad.error, /starts with a letter/);
+});
+
 test('a valid clause edit lands and a broken one does not', { skip }, async () => {
   const { createStaticBackend } = await import('../web/static-backend.mjs');
   const backend = createStaticBackend({ source: readFileSync(SOURCE, 'utf8'), name: 'main.arc' });

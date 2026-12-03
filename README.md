@@ -303,6 +303,24 @@ Deleting an operation that an example calls is refused, and the refusal names th
 examples instead of quoting a diagnostic. `delete … and the examples too` cuts
 both in one transaction: the whole cut passes `arcod check` or nothing changes.
 
+## A project in the tab
+
+The online build has no disk, so `arcod new` cannot run there. `+ project`
+builds the same project anyway: `main.arc` comes from the vendored compiler's
+own `specSource` — not a copy of the template in this repo, so it cannot drift —
+and `.gitignore` and `impl/README.md` are the bytes `arcod new` wrote, captured
+from the CLI at build time (`scripts/build-site.mjs` runs it once, and fails the
+build if the template moved).
+
+`export zip` downloads the project as edited: `<name>/main.arc` is the text in
+the tab, next to the two scaffold files. Unzip it and `arcod check` passes; the
+archive is byte-identical to what `arcod new <name>` leaves — verified in the
+tests and against a real `arcod new` run.
+
+The zip is store-only (no compression): a few kilobytes of text, and a format
+that `unzip -t` reads, with no dependency in the page. `download .arc` is still
+there for the single file.
+
 ## A directory of specs
 
 `--samples <dir>` turns the header's `spec` picker on: every subdirectory with a

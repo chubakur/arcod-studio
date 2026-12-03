@@ -2,12 +2,13 @@
 // Nothing here writes to the spec: the canvas is rebuilt from the compiler's AST
 // on every run, so the text stays the only source of truth.
 
-import { renderSvg, colorFor, edgeColor, kindLabel } from '../src/svg.mjs?v=2b0fd589';
-import { layoutGraph } from '../src/layout.mjs?v=2b0fd589';
-import { neighbourhood } from '../src/graph.mjs?v=2b0fd589';
-import { createBackend } from './backend.js?v=2b0fd589';
-import { buildHash, decodeSpec, encodeSpec, readHash } from './share.js?v=2b0fd589';
-import { fieldValue, validateValue } from '../src/edit.mjs?v=2b0fd589';
+import { renderSvg, colorFor, edgeColor, kindLabel } from '../src/svg.mjs?v=b4eee81c';
+import { layoutGraph } from '../src/layout.mjs?v=b4eee81c';
+import { neighbourhood } from '../src/graph.mjs?v=b4eee81c';
+import { createBackend } from './backend.js?v=b4eee81c';
+import { buildHash, decodeSpec, encodeSpec, readHash } from './share.js?v=b4eee81c';
+import { zipStore } from '../src/zip.mjs?v=b4eee81c';
+import { fieldValue, validateValue } from '../src/edit.mjs?v=b4eee81c';
 import {
   clausePreview,
   effectChoices,
@@ -18,7 +19,7 @@ import {
   tokenControl,
   typeChoices,
   typeControl,
-} from './fields.js?v=2b0fd589';
+} from './fields.js?v=b4eee81c';
 
 const state = {
   data: null,
@@ -385,6 +386,8 @@ function wire() {
 
   $('#new-service').addEventListener('click', () => newServicePanel());
   $('#new-spec').addEventListener('click', () => newSpecPanel());
+  $('#new-project').addEventListener('click', () => newProjectPanel());
+  $('#export').addEventListener('click', () => exportProject());
   $('#new-type').addEventListener('click', () => newTypePanel());
   $('#new-workflow').addEventListener('click', () => newWorkflowPanel());
   $('#fit').addEventListener('click', fit);
@@ -516,6 +519,7 @@ function initStatic() {
       if (!res.ok) throw new Error('HTTP ' + res.status);
       const text = await res.text();
       applyPayload(state.backend.setSource(text, select.value.split('/').pop()));
+      state.projectName = null;
       state.selected = null;
       clearSelection();
       fit();
@@ -534,6 +538,7 @@ function initStatic() {
     const text = await file.text();
     try {
       applyPayload(state.backend.setSource(text, file.name));
+      state.projectName = null;
       clearSelection();
       fit();
       banner(file.name + ' · in this tab only — download to keep it');
@@ -544,17 +549,11 @@ function initStatic() {
 
   $('#download').addEventListener('click', () => {
     const name = (state.data && state.data.spec ? state.data.spec.split('/').pop() : 'main.arc') || 'main.arc';
-    const blob = new Blob([state.backend.text], { type: 'text/plain;charset=utf-8' });
-    const url = URL.createObjectURL(blob);
-    const link = document.createElement('a');
-    link.href = url;
-    link.download = name;
-    link.click();
-    setTimeout(() => URL.revokeObjectURL(url), 1000);
+    saveBytes(name, new TextEncoder().encode(state.backend.text), 'text/plain;charset=utf-8');
   });
 
   if (!state.data.diagnostics || state.data.diagnostics.length === 0) {
-    banner('Static build: the compiler runs in this tab. Edits stay here until you download the .arc file.');
+    banner('Static build: the compiler runs in this tab. Edits stay here until you download the .arc file or export the project as a zip.');
   }
 }
 
@@ -1604,6 +1603,142 @@ function newSpecPanel() {
   input.addEventListener('keydown', (event) => {
     if (event.key === 'Enter') create();
   });
+}
+
+// A project, not just a spec: a directory with main.arc and the two files
+// `arcod new` writes next to it. In the tab there is no disk, so the page builds
+// the project from the vendored template and the export turns it into a zip.
+function newProjectPanel() {
+  state.selected = null;
+  const aside = $('#aside');
+  aside.innerHTML = '';
+
+  const kind = document.createElement('div');
+  kind.className = 'kind';
+  kind.textContent = 'new project';
+  aside.appendChild(kind);
+
+  const title = document.createElement('h2');
+  title.textContent = 'Start a project';
+  aside.appendChild(title);
+
+  const hint = document.createElement('div');
+  hint.className = 'where';
+  hint.textContent =
+    'the compiler template, in this tab: main.arc, .gitignore, impl/README.md. Export the zip to keep it.';
+  aside.appendChild(hint);
+
+  const wrap = document.createElement('div');
+  wrap.className = 'add-form';
+  const row = document.createElement('div');
+  row.className = 'row edit';
+  const key = document.createElement('span');
+  key.className = 'k';
+  key.textContent = 'name';
+  const value = document.createElement('span');
+  value.className = 'v';
+  const input = document.createElement('input');
+  input.placeholder = 'todo-list';
+  input.spellcheck = false;
+  input.setAttribute('aria-label', 'new project name');
+  value.appendChild(input);
+  row.appendChild(key);
+  row.appendChild(value);
+  wrap.appendChild(row);
+
+  const files = document.createElement('div');
+  files.className = 'note';
+  files.textContent = 'will write  <name>/main.arc · <name>/.gitignore · <name>/impl/README.md';
+  wrap.appendChild(files);
+
+  const actions = document.createElement('div');
+  actions.className = 'add-actions';
+  const button = document.createElement('button');
+  button.className = 'save';
+  button.type = 'button';
+  button.textContent = 'create project';
+  const note = document.createElement('span');
+  note.className = 'note';
+  actions.appendChild(button);
+  actions.appendChild(note);
+  wrap.appendChild(actions);
+  aside.appendChild(wrap);
+  input.focus();
+
+  const create = async () => {
+    const name = input.value.trim();
+    if (!name) {
+      note.textContent = 'a name, e.g. todo-list';
+      note.className = 'note bad';
+      return;
+    }
+    button.disabled = true;
+    note.textContent = 'arcod template…';
+    note.className = 'note pending';
+    try {
+      const body = await state.backend.newProject({ name });
+      if (!body.ok) {
+        note.textContent = body.error || 'rejected';
+        note.className = 'note bad';
+        return;
+      }
+      state.projectName = body.created;
+      clearSelection();
+      applyPayload(body.payload);
+      fit();
+      flash('created ' + body.created + ' · check clean · export zip to keep it');
+    } catch (error) {
+      note.textContent = 'cannot create it here: ' + error.message;
+      note.className = 'note bad';
+    } finally {
+      button.disabled = false;
+    }
+  };
+  button.addEventListener('click', create);
+  input.addEventListener('keydown', (event) => {
+    if (event.key === 'Enter') create();
+  });
+}
+
+// The export is the project as edited, not a fresh template: main.arc is the
+// text in the tab. The other two files are the bytes `arcod new` writes, which
+// build-site captured from the CLI — the page does not invent them.
+async function exportProject() {
+  const file = (state.data?.spec ?? 'project.arc').split('/').pop().replace(/\.arc$/, '');
+  const name = state.projectName || state.data?.module?.name || file || 'project';
+  try {
+    const [gitignore, implReadme] = await Promise.all([
+      fetchText('scaffold/gitignore.txt'),
+      fetchText('scaffold/impl-README.md'),
+    ]);
+    const files = [
+      { path: name + '/main.arc', text: state.backend.text },
+      { path: name + '/.gitignore', text: gitignore },
+      { path: name + '/impl/README.md', text: implReadme },
+    ];
+    saveBytes(name + '.zip', zipStore(files), 'application/zip');
+    flash('exported ' + name + '.zip · ' + files.length + ' files · unzip, then arcod check');
+  } catch (error) {
+    banner('Cannot export the project: ' + error.message);
+  }
+}
+
+async function fetchText(path) {
+  const res = await fetch(path, { cache: 'no-store' });
+  if (!res.ok) throw new Error('cannot read ' + path + ' (HTTP ' + res.status + ')');
+  return res.text();
+}
+
+function saveBytes(name, bytes, type) {
+  const blob = new Blob([bytes], { type });
+  const url = URL.createObjectURL(blob);
+  const link = document.createElement('a');
+  link.href = url;
+  link.download = name;
+  document.body.appendChild(link);
+  link.click();
+  link.remove();
+  setTimeout(() => URL.revokeObjectURL(url), 2000);
 }
 
 function newServicePanel() {

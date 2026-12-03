@@ -10,8 +10,8 @@
 // literals, never concatenated from request text.
 export const PG_STORE_SOURCE = `// ---------- postgres ----------
 
-import { connect as pgConnect } from '../shim/net.js?v=2b0fd589';
-import { createHash, createHmac, pbkdf2Sync, randomBytes, timingSafeEqual } from '../shim/crypto.js?v=2b0fd589';
+import { connect as pgConnect } from '../shim/net.js?v=b4eee81c';
+import { createHash, createHmac, pbkdf2Sync, randomBytes, timingSafeEqual } from '../shim/crypto.js?v=b4eee81c';
 
 const PG_PROTOCOL = 196608;
 

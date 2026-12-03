@@ -17,7 +17,10 @@ const ARCOD = process.env.ARCOD_DIR ? resolve(process.env.ARCOD_DIR) : resolve(R
 const DIST = join(ARCOD, 'dist');
 const OUT = join(ROOT, 'web', 'vendor', 'arcod');
 
-const ENTRIES = ['parser.js', 'check.js', 'fmt.js'];
+// new.js is the scaffold: specSource is pure, so the page can create a project
+// with the compiler's own template instead of one of its own. Its fs/path
+// imports are shimmed like everywhere else — only scaffold() would touch them.
+const ENTRIES = ['parser.js', 'check.js', 'fmt.js', 'new.js'];
 
 if (!existsSync(join(DIST, 'parser.js'))) {
   console.error('no compiled compiler at ' + DIST + ' - run "npm run build" in ' + ARCOD);

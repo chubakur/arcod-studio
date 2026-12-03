@@ -4,7 +4,9 @@
 // browser, which is the whole point of putting it on Pages.
 
 import { createHash } from 'node:crypto';
-import { cpSync, existsSync, mkdirSync, readFileSync, readdirSync, rmSync, writeFileSync } from 'node:fs';
+import { execFileSync } from 'node:child_process';
+import { cpSync, existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
 import { dirname, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { buildGraph } from '../src/graph.mjs';
@@ -36,6 +38,33 @@ if (!existsSync(join(ROOT, 'web', 'vendor', 'arcod', 'parser.js'))) {
 
 rmSync(OUT, { recursive: true, force: true });
 mkdirSync(join(OUT, 'specs'), { recursive: true });
+
+// The page creates a project from the compiler's template, and the two files
+// that sit next to main.arc are captured from the CLI itself: run `arcod new`
+// once here, keep those bytes, and prove that the vendored specSource()
+// reproduces main.arc for the same name and date. A template change in arcod
+// fails this build instead of producing a page that scaffolds something else.
+{
+  const probe = 'studio-probe';
+  const tmp = mkdtempSync(join(tmpdir(), 'arcod-scaffold-'));
+  try {
+    execFileSync(process.execPath, [join(ARCOD, 'bin', 'arcod.mjs'), 'new', probe], { cwd: tmp, stdio: 'pipe' });
+    const generated = join(tmp, probe);
+    const main = readFileSync(join(generated, 'main.arc'), 'utf8');
+    const scaffoldDir = join(OUT, 'scaffold');
+    mkdirSync(scaffoldDir, { recursive: true });
+    writeFileSync(join(scaffoldDir, 'gitignore.txt'), readFileSync(join(generated, '.gitignore'), 'utf8'));
+    writeFileSync(join(scaffoldDir, 'impl-README.md'), readFileSync(join(generated, 'impl', 'README.md'), 'utf8'));
+    const since = /since: "([^"]+)"/.exec(main)?.[1] ?? new Date().toISOString().slice(0, 10);
+    const { specSource } = await import('../web/vendor/arcod/new.js');
+    if (specSource(probe, since) !== main) {
+      console.error('the vendored template no longer matches `arcod new` — re-run scripts/vendor-arcod.mjs');
+      process.exit(3);
+    }
+  } finally {
+    rmSync(tmp, { recursive: true, force: true });
+  }
+}
 
 cpSync(join(ROOT, 'web'), join(OUT, 'web'), { recursive: true });
 cpSync(join(ROOT, 'src'), join(OUT, 'src'), { recursive: true });
