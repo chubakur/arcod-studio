@@ -6,7 +6,7 @@
 // v0.1 ships MySQL as the runtime dialect (the bundled wire client speaks its
 // protocol) and Postgres as a DDL target: the plan is generated and testable,
 // the runtime adapter is the next step (B5.2).
-import { utcDateTime } from './instant.js?v=7f8cb81d';
+import { utcDateTime } from './instant.js?v=2b0fd589';
 const MYSQL_TYPES = {
     int: 'BIGINT',
     float: 'DOUBLE',

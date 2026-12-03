@@ -1,4 +1,4 @@
-import { ruleBody } from './edit.mjs?v=7f8cb81d';
+import { ruleBody, thenBody } from './edit.mjs?v=2b0fd589';
 
 // AST -> graph model. The .arc text stays the source of truth: this module only
 // projects the canonical AST into nodes/edges for the visual canvas. No state of
@@ -48,6 +48,21 @@ export function buildGraph(ast, opts = {}) {
       return source.slice(loc.offset, loc.end);
     }
     return exprText(expr);
+  };
+
+  // The assertion as written, for the same reason as an invariant body: the
+  // compiler's loc for a binary expression stops at its first primary, so
+  // `page.items[0].id == task.id` would come back as `page`.
+  const thenText = (example) => {
+    if ((example?.then ?? []).length !== 1) return null;
+    if (source) {
+      try {
+        return thenBody(source, example).text;
+      } catch {
+        /* fall through to the AST rendering */
+      }
+    }
+    return sourceText(example.then[0].expr ?? example.then[0]);
   };
 
   const addNode = (node) => {
@@ -258,7 +273,7 @@ export function buildGraph(ast, opts = {}) {
           calls: [...calls],
           // The assertion is shown and edited only when there is exactly one:
           // with two statements "the assertion" is not a single range.
-          then: (example.then ?? []).length === 1 ? sourceText(example.then[0].expr ?? example.then[0]) : null,
+          then: thenText(example),
         },
       });
     }

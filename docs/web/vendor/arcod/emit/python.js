@@ -1,9 +1,9 @@
-import { contractOps, inputKinds, successStatus } from './contract.js?v=7f8cb81d';
-import { storageKind } from '../capabilities.js?v=7f8cb81d';
-import { endpointEnv } from '../providers.js?v=7f8cb81d';
-import { routeOf, storageTtlMs } from './service.js?v=7f8cb81d';
-import { baseType, fieldDefault } from '../migrate.js?v=7f8cb81d';
-import { PYTHON_SQL_EFFECTS, pythonLiteral, pythonSqlDockerLine } from './python-sql.js?v=7f8cb81d';
+import { contractOps, inputKinds, successStatus } from './contract.js?v=2b0fd589';
+import { storageKind } from '../capabilities.js?v=2b0fd589';
+import { endpointEnv } from '../providers.js?v=2b0fd589';
+import { routeOf, storageTtlMs } from './service.js?v=2b0fd589';
+import { baseType, fieldDefault } from '../migrate.js?v=2b0fd589';
+import { PYTHON_SQL_EFFECTS, pythonLiteral, pythonSqlDockerLine } from './python-sql.js?v=2b0fd589';
 // Features the first Python kit does not carry. It refuses by name instead of
 // generating a service that answers half the contract: a stub that 404s a
 // declared op is worse than a build error that says what is missing.

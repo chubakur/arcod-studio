@@ -1,16 +1,16 @@
-import { templateFor } from './templates.js?v=7f8cb81d';
-import { BIND_ARGS, providerImplements } from './providers.js?v=7f8cb81d';
-import { builtinRegistry } from './registry.js?v=7f8cb81d';
-import { CAPABILITIES, capabilityFor, storageKind, storageUse } from './capabilities.js?v=7f8cb81d';
-import { deployNames, deployProvider } from './deploy.js?v=7f8cb81d';
-import { CLOUD_PROVIDERS, MANAGED_PROVIDERS, managedEndpoint, managedResource } from './emit/terraform.js?v=7f8cb81d';
-import { baseType, defaultValue } from './migrate.js?v=7f8cb81d';
-import { boundsOf, constraintOf, describeViolation, lengthArg, lengthBoundsOf, unknownFormatOf } from './constraints.js?v=7f8cb81d';
-import { isIsoInstant } from './instant.js?v=7f8cb81d';
-import { implBodyKeyFor, implBodyName, implBodyPath, implCollisions, implImportBundle, implSignatureProblems, topLevelDeclarationSites } from './impl.js?v=7f8cb81d';
-import { runtimeTopLevelNames } from './emit/service.js?v=7f8cb81d';
-import { PYTHON_KV_MISSING_METHODS, pythonBodyIoMethods, pythonKvIoSurface, pythonUnsupported } from './emit/python.js?v=7f8cb81d';
-import { VERSIONS, isKnownVersion } from './versions.js?v=7f8cb81d';
+import { templateFor } from './templates.js?v=2b0fd589';
+import { BIND_ARGS, providerImplements } from './providers.js?v=2b0fd589';
+import { builtinRegistry } from './registry.js?v=2b0fd589';
+import { CAPABILITIES, capabilityFor, storageKind, storageUse } from './capabilities.js?v=2b0fd589';
+import { deployNames, deployProvider } from './deploy.js?v=2b0fd589';
+import { CLOUD_PROVIDERS, MANAGED_PROVIDERS, managedEndpoint, managedResource } from './emit/terraform.js?v=2b0fd589';
+import { baseType, defaultValue } from './migrate.js?v=2b0fd589';
+import { boundsOf, constraintOf, describeViolation, lengthArg, lengthBoundsOf, unknownFormatOf } from './constraints.js?v=2b0fd589';
+import { isIsoInstant } from './instant.js?v=2b0fd589';
+import { implBodyKeyFor, implBodyName, implBodyPath, implCollisions, implImportBundle, implSignatureProblems, topLevelDeclarationSites } from './impl.js?v=2b0fd589';
+import { runtimeTopLevelNames } from './emit/service.js?v=2b0fd589';
+import { PYTHON_KV_MISSING_METHODS, pythonBodyIoMethods, pythonKvIoSurface, pythonUnsupported } from './emit/python.js?v=2b0fd589';
+import { VERSIONS, isKnownVersion } from './versions.js?v=2b0fd589';
 const WRITE_OPS = new Set(['set', 'del', 'put', 'push', 'incr', 'decr', 'update', 'write', 'delete']);
 // The HTTP methods a route may name. Anything else (or no method at all)
 // would silently become GET with path "/" in the emitters.

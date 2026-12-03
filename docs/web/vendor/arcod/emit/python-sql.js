@@ -1,6 +1,6 @@
-import { migrationPlan, recordColumns } from '../migrate.js?v=7f8cb81d';
-import { dialectNamed } from '../dialects.js?v=7f8cb81d';
-import { storageKind } from '../capabilities.js?v=7f8cb81d';
+import { migrationPlan, recordColumns } from '../migrate.js?v=2b0fd589';
+import { dialectNamed } from '../dialects.js?v=2b0fd589';
+import { storageKind } from '../capabilities.js?v=2b0fd589';
 // The record effects the generated facade carries (B108.8): insert, fetch,
 // update, updateWhere, incr, remove, count, find and aggregate. A body may call them; any
 // other effect on the bound alias is a named refusal, not a 500 at runtime.

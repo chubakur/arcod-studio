@@ -2,7 +2,7 @@
 // compiler fingerprints impl bodies and migrations with it, and a stub would
 // make two different modules hash the same. Everything else that needs a native
 // primitive throws rather than pretending.
-import { sha256Hex } from './sha256.js?v=7f8cb81d';
+import { sha256Hex } from './sha256.js?v=2b0fd589';
 
 class Hash {
   constructor(algo) {

@@ -70,6 +70,9 @@ test('the assertion is read from the block, not from a truncated expression loc'
   const parsed = parse(source, 'main.arc');
   const found = parsed.services[0].examples[0];
   assert.equal(thenBody(source, found).text, 'page.items[0].id == t');
+  // The canvas shows the same text it would edit, not the truncated loc.
+  const graph = buildGraph(parsed, { source, types: true });
+  assert.equal(graph.nodes.find((n) => n.id === 'example:Board.make').details.then, 'page.items[0].id == t');
 });
 
 test('the example name is its own range, so a rename touches one token', () => {
