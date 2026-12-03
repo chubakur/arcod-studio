@@ -24,7 +24,11 @@ import {
   applyTypeEdit,
   deleteOperation,
   deleteBlocks,
+  addExample,
+  deleteExample,
   examplesCalling,
+  renameExample,
+  setExampleThen,
   EXPR_FIELDS,
   EXPR_ON_ERROR,
   isEditable,
@@ -77,7 +81,9 @@ export function createStaticBackend({ source, name = 'main.arc' }) {
     const ast = currentAst();
     const graph = buildGraph(ast, { types: true, source: text, env: env === 'all' ? undefined : env });
     let useRefs = refs;
-    if (refs === 'auto') useRefs = layoutGraph(graph, { refs: false }).edges.length === 0;
+    if (refs === 'auto') {
+      useRefs = layoutGraph(graph, { refs: false }).edges.filter((edge) => edge.kind !== 'example').length === 0;
+    }
     const layout = layoutGraph(graph, { refs: useRefs });
     return {
       generatedAt: new Date().toISOString(),
@@ -108,6 +114,14 @@ export function createStaticBackend({ source, name = 'main.arc' }) {
     const service = (ast.services ?? []).find((s) => s.name === match[2]);
     const member = (service?.contract ?? []).find((m) => m.name === match[3]);
     return service && member ? { service, member } : null;
+  };
+
+  const lookupExample = (ast, nodeId) => {
+    const match = /^example:([^.]+)\.(.+)$/.exec(nodeId ?? '');
+    if (!match) return null;
+    const service = (ast.services ?? []).find((s) => s.name === match[1]);
+    const example = (service?.examples ?? []).find((e) => e.name === match[2]);
+    return service && example ? { service, example } : null;
   };
 
   // The same three-step transaction as the server: splice, check, revert.
@@ -275,6 +289,24 @@ export function createStaticBackend({ source, name = 'main.arc' }) {
           }),
         );
       }
+      const exampleHit = lookupExample(ast, nodeId);
+      if (exampleHit) {
+        let exampleRename;
+        try {
+          exampleRename = renameExample(text, exampleHit.example, name);
+        } catch (error) {
+          return Promise.resolve(fail(error.message));
+        }
+        if (!exampleRename.changed) {
+          return Promise.resolve({ status: 200, body: { ok: true, changed: false, payload: payloadFor(env ?? view.env, view.refs) } });
+        }
+        return Promise.resolve(
+          commit(exampleRename.text, env, {
+            renamed: { from: nodeId, to: 'example:' + exampleHit.service.name + '.' + exampleRename.to, references: 0 },
+          }),
+        );
+      }
+
       const hit = lookup(ast, nodeId);
       if (!hit) return Promise.resolve({ status: 404, body: { ok: false, error: 'no such operation: ' + nodeId } });
       let renamed;
@@ -350,6 +382,64 @@ export function createStaticBackend({ source, name = 'main.arc' }) {
       }
       const result = commit(removal.text, env, { removed: nodeId, removedExamples: approved.map((e) => e.name) });
       return Promise.resolve(result);
+    },
+    addExample(request) {
+      const { serviceName, name, op, env } = request ?? {};
+      if (!serviceName) return Promise.resolve(fail('serviceName is required'));
+      let ast;
+      try {
+        ast = currentAst();
+      } catch (error) {
+        return Promise.resolve({ status: 500, body: { ok: false, error: 'the spec does not parse: ' + error.message } });
+      }
+      const service = (ast.services ?? []).find((s) => s.name === serviceName);
+      if (!service) return Promise.resolve({ status: 404, body: { ok: false, error: 'no such service: ' + serviceName } });
+      let addition;
+      try {
+        addition = addExample(text, service, { name, op });
+      } catch (error) {
+        return Promise.resolve(fail(error.message));
+      }
+      return Promise.resolve(commit(addition.text, env, { added: addition.added }));
+    },
+    deleteExample(request) {
+      const { nodeId, env } = request ?? {};
+      let ast;
+      try {
+        ast = currentAst();
+      } catch (error) {
+        return Promise.resolve({ status: 500, body: { ok: false, error: 'the spec does not parse: ' + error.message } });
+      }
+      const hit = lookupExample(ast, nodeId);
+      if (!hit) return Promise.resolve({ status: 404, body: { ok: false, error: 'no such example: ' + nodeId } });
+      let removal;
+      try {
+        removal = deleteExample(text, hit.example);
+      } catch (error) {
+        return Promise.resolve(fail(error.message));
+      }
+      return Promise.resolve(commit(removal.text, env, { removed: nodeId }));
+    },
+    editExample(request) {
+      const { nodeId, value, env } = request ?? {};
+      let ast;
+      try {
+        ast = currentAst();
+      } catch (error) {
+        return Promise.resolve({ status: 500, body: { ok: false, error: 'the spec does not parse: ' + error.message } });
+      }
+      const hit = lookupExample(ast, nodeId);
+      if (!hit) return Promise.resolve({ status: 404, body: { ok: false, error: 'no such example: ' + nodeId } });
+      let edited;
+      try {
+        edited = setExampleThen(text, hit.example, value);
+      } catch (error) {
+        return Promise.resolve(fail(error.message));
+      }
+      if (!edited.changed) {
+        return Promise.resolve({ status: 200, body: { ok: true, changed: false, payload: payloadFor(env ?? view.env, view.refs) } });
+      }
+      return Promise.resolve(commit(edited.text, env, { before: edited.before, after: edited.after }));
     },
     addService(request) {
       const { name, route, env } = request ?? {};
@@ -516,6 +606,9 @@ export function createStaticBackend({ source, name = 'main.arc' }) {
     rename: unwrap(raw.rename),
     addOp: unwrap(raw.addOp),
     deleteOp: unwrap(raw.deleteOp),
+    addExample: unwrap(raw.addExample),
+    deleteExample: unwrap(raw.deleteExample),
+    editExample: unwrap(raw.editExample),
     addService: unwrap(raw.addService),
     editType: unwrap(raw.editType),
     addRule: unwrap(raw.addRule),

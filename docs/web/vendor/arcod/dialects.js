@@ -6,7 +6,7 @@
 // v0.1 ships MySQL as the runtime dialect (the bundled wire client speaks its
 // protocol) and Postgres as a DDL target: the plan is generated and testable,
 // the runtime adapter is the next step (B5.2).
-import { utcDateTime } from './instant.js?v=7d276bcb';
+import { utcDateTime } from './instant.js?v=7f8cb81d';
 const MYSQL_TYPES = {
     int: 'BIGINT',
     float: 'DOUBLE',
@@ -31,6 +31,19 @@ const POSTGRES_TYPES = {
     bytes: 'BYTEA',
     enum: 'VARCHAR(64)',
 };
+// The width of a bounded string column, or null when the column stays TEXT.
+// An indexed string is a key, so the dialect's index width caps it — but a
+// tighter bound written in the spec still wins, because narrower is always
+// safe. A bound too wide for VARCHAR also falls back to TEXT: the runtime
+// keeps enforcing the number the contract promises.
+function stringWidth(unique, max, cap) {
+    if (typeof max !== 'number' || !(max > 0))
+        return unique ? 191 : null;
+    const width = unique ? Math.min(max, 191) : max;
+    if (width <= cap)
+        return width;
+    return unique ? 191 : null;
+}
 function quoteWith(open, close) {
     return (name) => open + String(name).split(close).join(close + close) + close;
 }
@@ -40,9 +53,12 @@ function stringDefault(value) {
 export const MYSQL = {
     name: 'mysql',
     quote: quoteWith('`', '`'),
-    type(base, unique) {
-        if (base === 'string' || base === 'email' || base === 'url' || base === 'uri')
-            return unique ? 'VARCHAR(191)' : 'TEXT';
+    type(base, unique, max) {
+        if (base === 'string' || base === 'email' || base === 'url' || base === 'uri') {
+            // 16383 is the largest VARCHAR utf8mb4 allows.
+            const width = stringWidth(unique, max, 16383);
+            return width === null ? 'TEXT' : 'VARCHAR(' + width + ')';
+        }
         // hasOwn first: a field whose type is an undeclared name like `toString`
         // would otherwise answer a function, and that source text would become the
         // column type in the DDL.
@@ -73,9 +89,12 @@ export const MYSQL = {
 export const POSTGRES = {
     name: 'postgres',
     quote: quoteWith('"', '"'),
-    type(base, unique) {
-        if (base === 'string' || base === 'email' || base === 'url' || base === 'uri')
-            return unique ? 'VARCHAR(191)' : 'TEXT';
+    type(base, unique, max) {
+        if (base === 'string' || base === 'email' || base === 'url' || base === 'uri') {
+            // Postgres caps a VARCHAR at 10 MB of characters.
+            const width = stringWidth(unique, max, 10485760);
+            return width === null ? 'TEXT' : 'VARCHAR(' + width + ')';
+        }
         return Object.hasOwn(POSTGRES_TYPES, base) ? POSTGRES_TYPES[base] : 'JSONB';
     },
     defaultLiteral(value, base) {

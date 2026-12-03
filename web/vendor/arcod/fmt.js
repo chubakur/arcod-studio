@@ -824,6 +824,9 @@ class Printer {
             case 'saga':
                 this.raw(indent, 'saga: ' + c.name);
                 break;
+            case 'failure':
+                this.raw(indent, 'on failure: ' + c.op);
+                break;
             case 'retry':
                 this.raw(indent, 'retry: ' + c.value);
                 break;

@@ -10,8 +10,8 @@
 // literals, never concatenated from request text.
 export const PG_STORE_SOURCE = `// ---------- postgres ----------
 
-import { connect as pgConnect } from '../shim/net.js?v=7d276bcb';
-import { createHash, createHmac, pbkdf2Sync, randomBytes, timingSafeEqual } from '../shim/crypto.js?v=7d276bcb';
+import { connect as pgConnect } from '../shim/net.js?v=7f8cb81d';
+import { createHash, createHmac, pbkdf2Sync, randomBytes, timingSafeEqual } from '../shim/crypto.js?v=7f8cb81d';
 
 const PG_PROTOCOL = 196608;
 
@@ -632,7 +632,7 @@ class PgStore {
     if (current == null) throw new ArcodError('NotFound');
     const before = current[field];
     if (before != null && !Number.isFinite(Number(before))) throw new ArcodError('Invalid', { message: 'incr: field ' + JSON.stringify(field) + ' is not numeric' });
-    await this.query('UPDATE ' + pq(table) + ' SET ' + pq(field) + ' = COALESCE(' + q(field) + ', 0) + ' + String(step) + ' WHERE ' + pq('id') + ' = ' + pgLiteral('string', String(id)));
+    await this.query('UPDATE ' + pq(table) + ' SET ' + pq(field) + ' = COALESCE(' + pq(field) + ', 0) + ' + String(step) + ' WHERE ' + pq('id') + ' = ' + pgLiteral('string', String(id)));
     const after = await this.entityFetch(table, columns, id);
     return after == null ? null : Number(after[field]);
   }

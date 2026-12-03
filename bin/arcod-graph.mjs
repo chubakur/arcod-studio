@@ -26,7 +26,11 @@ import {
   applyEdit,
   deleteOperation,
   deleteBlocks,
+  addExample,
+  deleteExample,
   examplesCalling,
+  renameExample,
+  setExampleThen,
   EXPR_FIELDS,
   EXPR_ON_ERROR,
   isEditable,
@@ -247,7 +251,11 @@ function makePayload(env, refs) {
   // would draw as a handful of unconnected boxes with the layer off. If there is
   // no flow to show, show the references instead of an empty picture.
   let useRefs = refs;
-  if (refs === 'auto') useRefs = layoutGraph(graph, { refs: false }).edges.length === 0;
+  // "No flow to look at" is about the deploy story, not about tests: an example
+  // wire alone is not a reason to hide the reference layer.
+  if (refs === 'auto') {
+    useRefs = layoutGraph(graph, { refs: false }).edges.filter((edge) => edge.kind !== 'example').length === 0;
+  }
   const layout = layoutGraph(graph, { refs: useRefs });
   return {
     generatedAt: new Date().toISOString(),
@@ -373,7 +381,7 @@ function writeAtomic(file, text) {
 function parseNodeId(nodeId) {
   const typed = /^(svc|type):([A-Za-z_][A-Za-z0-9_]*)$/.exec(nodeId ?? '');
   if (typed) return { kind: typed[1], service: typed[2], name: null };
-  const match = /^(op|job):([^.]+)\.(.+)$/.exec(nodeId ?? '');
+  const match = /^(op|job|example):([^.]+)\.(.+)$/.exec(nodeId ?? '');
   return match ? { kind: match[1], service: match[2], name: match[3] } : null;
 }
 
@@ -678,6 +686,99 @@ async function handleDeleteOp(request) {
   return result;
 }
 
+// An example is a declaration like any other: add one, retarget its single
+// assertion, delete it. All of it goes through the same commit — a spec that
+// does not check never reaches the disk.
+
+async function handleAddExample(request) {
+  const { serviceName, name, op, env } = request ?? {};
+  if (!serviceName) return { status: 400, body: { ok: false, error: 'serviceName is required' } };
+
+  let fresh;
+  try {
+    fresh = compileAst();
+  } catch (error) {
+    return { status: 500, body: { ok: false, error: 'compiler failed: ' + error.message } };
+  }
+  const service = (fresh.services ?? []).find((s) => s.name === serviceName);
+  if (!service) return { status: 404, body: { ok: false, error: 'no such service: ' + serviceName } };
+
+  const file = resolveSpecPath(fresh);
+  const source = readFileSync(file, 'utf8');
+  let addition;
+  try {
+    addition = addExample(source, service, { name, op });
+  } catch (error) {
+    return { status: 400, body: { ok: false, error: error.message } };
+  }
+
+  const result = commit(source, file, addition.text, wantedEnv(env), 'add ' + (name ?? 'example'), refsOf(request));
+  if (result.body.ok) result.body.added = addition.added;
+  return result;
+}
+
+function findExample(fresh, nodeId) {
+  const parsed = parseNodeId(nodeId);
+  if (!parsed || parsed.kind !== 'example') return null;
+  const service = (fresh.services ?? []).find((s) => s.name === parsed.service);
+  const example = (service?.examples ?? []).find((e) => e.name === parsed.name);
+  return service && example ? { service, example, parsed } : null;
+}
+
+async function handleDeleteExample(request) {
+  let fresh;
+  try {
+    fresh = compileAst();
+  } catch (error) {
+    return { status: 500, body: { ok: false, error: 'compiler failed: ' + error.message } };
+  }
+  const found = findExample(fresh, request?.nodeId);
+  if (!found) return { status: 404, body: { ok: false, error: 'no such example: ' + request?.nodeId } };
+
+  const file = resolveSpecPath(fresh);
+  const source = readFileSync(file, 'utf8');
+  let removal;
+  try {
+    removal = deleteExample(source, found.example);
+  } catch (error) {
+    return { status: 400, body: { ok: false, error: error.message } };
+  }
+
+  const result = commit(source, file, removal.text, wantedEnv(request?.env), 'delete ' + request.nodeId, refsOf(request));
+  if (result.body.ok) result.body.removed = request.nodeId;
+  return result;
+}
+
+async function handleEditExample(request) {
+  let fresh;
+  try {
+    fresh = compileAst();
+  } catch (error) {
+    return { status: 500, body: { ok: false, error: 'compiler failed: ' + error.message } };
+  }
+  const found = findExample(fresh, request?.nodeId);
+  if (!found) return { status: 404, body: { ok: false, error: 'no such example: ' + request?.nodeId } };
+
+  const file = resolveSpecPath(fresh);
+  const source = readFileSync(file, 'utf8');
+  let edited;
+  try {
+    edited = setExampleThen(source, found.example, request?.value);
+  } catch (error) {
+    return { status: 400, body: { ok: false, error: error.message } };
+  }
+  if (!edited.changed) {
+    return { status: 200, body: { ok: true, changed: false, payload: payloadFor(wantedEnv(request?.env)) } };
+  }
+
+  const result = commit(source, file, edited.text, wantedEnv(request?.env), 'then: ' + edited.after, refsOf(request));
+  if (result.body.ok) {
+    result.body.before = edited.before;
+    result.body.after = edited.after;
+  }
+  return result;
+}
+
 // Renaming is still a range edit: the declaration token and every reference to
 // it are rewritten together, and the compiler decides whether the result holds.
 async function handleRename(request) {
@@ -741,6 +842,29 @@ async function handleRename(request) {
       };
     }
     return serviceResult;
+  }
+
+  if (parsed.kind === 'example') {
+    const example = findExample(fresh, request.nodeId);
+    if (!example) return { status: 404, body: { ok: false, error: 'no such example: ' + request.nodeId } };
+    let exampleRename;
+    try {
+      exampleRename = renameExample(source, example.example, request.name);
+    } catch (error) {
+      return { status: 400, body: { ok: false, error: error.message } };
+    }
+    if (!exampleRename.changed) {
+      return { status: 200, body: { ok: true, changed: false, payload: payloadFor(wantedEnv(request?.env)) } };
+    }
+    const exampleResult = commit(source, file, exampleRename.text, wantedEnv(request?.env), 'rename example to ' + exampleRename.to, refsOf(request));
+    if (exampleResult.body.ok) {
+      exampleResult.body.renamed = {
+        from: request.nodeId,
+        to: 'example:' + parsed.service + '.' + exampleRename.to,
+        references: 0,
+      };
+    }
+    return exampleResult;
   }
 
   const service = (fresh.services ?? []).find((s) => s.name === parsed.service);
@@ -1069,6 +1193,9 @@ if (flags.serve) {
           else if (url.pathname === '/api/undo') result = await handleUndo(body);
           else if (url.pathname === '/api/open-sample') result = await handleOpenSample(body);
           else if (url.pathname === '/api/new-spec') result = await handleNewSpec(body);
+          else if (url.pathname === '/api/add-example') result = await handleAddExample(body);
+          else if (url.pathname === '/api/delete-example') result = await handleDeleteExample(body);
+          else if (url.pathname === '/api/edit-example') result = await handleEditExample(body);
           else if (url.pathname === '/api/add-type') result = await handleAddType(body);
           else if (url.pathname === '/api/add-workflow') result = await handleAddWorkflow(body);
           else result = { status: 404, body: { ok: false, error: 'unknown endpoint: ' + url.pathname } };

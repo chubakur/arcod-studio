@@ -1,4 +1,4 @@
-import { LexError, lex, locOf } from './lexer.js?v=7d276bcb';
+import { LexError, lex, locOf } from './lexer.js?v=7f8cb81d';
 export class ParseError extends Error {
     loc;
     constructor(message, loc) {
@@ -429,6 +429,17 @@ class Parser {
                 }
                 // `on: alias.topic` — a job consumes this queue topic. Not an
                 // expression: the consumer is wired by the runtime, not the body.
+                // `on failure: <op>` -- the operation a failed saga calls after it
+                // compensated (B149). It is a name, not an expression: the runtime
+                // hands it { step, error }.
+                if (this.accept('failure')) {
+                    this.expect(':');
+                    const hook = this.expectIdent('failure hook operation');
+                    if (this.accept('.'))
+                        this.error('on failure expects an own operation, not ' + hook.value + '.<op>');
+                    clauses.push({ kind: 'failure', op: hook.value, loc: locOf(hook) });
+                    continue;
+                }
                 this.expect(':');
                 const alias = this.expectIdent('queue alias').value;
                 this.expect('.');
@@ -529,8 +540,15 @@ class Parser {
                 if (typeTok.kind !== 'string')
                     this.error('file expects a quoted media type, e.g. file: "text/csv", "report.csv"');
                 const contentType = String(typeTok.value);
-                if (!/^[a-z0-9!#$&^_.+-]+\/[a-z0-9!#$&^_.+-]+$/i.test(contentType)) {
-                    this.error('file: media type must look like text/csv or application/octet-stream');
+                // RFC 9110 media type: type/subtype plus optional ;name=value
+                // parameters. A charset is part of the answer (`text/plain;
+                // charset=utf-8`), not a typo, and the emitter writes the whole string
+                // into Content-Type (B148). The gap around `;` is OWS, which is SP and
+                // HTAB only: `\n` in a quoted spec string is a real newline, and an
+                // escaped newline used to pass this gate and then throw
+                // ERR_INVALID_CHAR in the generated service's writeHead (B163).
+                if (!/^[a-z0-9!#$&^_.+-]+\/[a-z0-9!#$&^_.+-]+(?:[ \t]*;[ \t]*[a-z0-9!#$&^_.+-]+=(?:"[^"\r\n]*"|[a-z0-9!#$&^_.+-]+))*$/i.test(contentType)) {
+                    this.error('file: media type must look like text/csv, application/octet-stream or text/plain; charset=utf-8');
                 }
                 if (!this.accept(','))
                     this.error('file also names the download file, e.g. file: "text/csv", "report.csv"');

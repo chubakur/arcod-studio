@@ -25,6 +25,9 @@ const COLUMN = {
   job: 2,
   saga: 3,
   step: 4,
+  // An example is not deploy flow: it is the service's own test, and it stands
+  // at the far end of its lane, to the right of what it calls.
+  example: 4,
   capability: 5,
   provider: 6,
   external: 6,

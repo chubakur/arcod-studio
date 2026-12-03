@@ -294,6 +294,63 @@ try {
   const backType = await post2('/api/rename', { nodeId: 'type:Ticket', name: renamingType.label });
   check('renaming the type back restores the file', backType.status === 200 && readFileSync(specFile, 'utf8') === beforeTypeRename);
 
+  // ---- an example is a declaration too: add, edit, rename, delete
+  {
+    const exDir = mkdtempSync(join(tmpdir(), 'arcod-studio-ex-'));
+    cpSync(SOURCE, exDir, { recursive: true });
+    const exPort = PORT + 950;
+    const exBase = 'http://127.0.0.1:' + exPort;
+    const exChild = spawn(process.execPath, [CLI, exDir, '--serve', String(exPort)], { stdio: 'ignore' });
+    const postAt = async (path, payload) => {
+      const res = await fetch(exBase + path, {
+        method: 'POST',
+        headers: { 'content-type': 'application/json' },
+        body: JSON.stringify(payload),
+      });
+      return { status: res.status, body: await res.json() };
+    };
+    const original = readFileSync(join(exDir, 'main.arc'), 'utf8');
+    try {
+      for (let i = 0; i < 60; i += 1) {
+        try {
+          if ((await fetch(exBase + '/graph.json')).ok) break;
+        } catch {
+          /* not up yet */
+        }
+        await new Promise((r) => setTimeout(r, 150));
+      }
+      const before = await (await fetch(exBase + '/graph.json')).json();
+      check('examples are on the canvas', (before.nodes ?? []).some((n) => n.kind === 'example'), 'no example nodes');
+      check(
+        'and wired to what they call',
+        (before.edges ?? []).some((e) => e.kind === 'example' && e.from.startsWith('example:')),
+      );
+      const added = await postAt('/api/add-example', { serviceName: 'TaskBoard', name: 'probe_list', op: 'list' });
+      check('an example can be added', added.status === 200 && added.body.added === 'example:TaskBoard.probe_list', added.body.error);
+      const nodes = (added.body.payload?.nodes ?? []).map((n) => n.id);
+      check('it appears as a node', nodes.includes('example:TaskBoard.probe_list'));
+      check('and the file checks clean', (added.body.diagnostics ?? []).every((d) => d.severity !== 'error'));
+      check(
+        'the call it was given is in the file',
+        readFileSync(join(exDir, 'main.arc'), 'utf8').includes('let result = list(null, null, null, null)'),
+      );
+      const edited = await postAt('/api/edit-example', { nodeId: 'example:TaskBoard.probe_list', value: 'result != null' });
+      check('its assertion can be rewritten', edited.status === 200 && edited.body.before === 'true' && edited.body.after === 'result != null', edited.body.error);
+      const renamed = await postAt('/api/rename', { nodeId: 'example:TaskBoard.probe_list', name: 'probe_page' });
+      check('it can be renamed', renamed.status === 200 && renamed.body.renamed?.to === 'example:TaskBoard.probe_page', renamed.body.error);
+      const refused = await postAt('/api/add-example', { serviceName: 'TaskBoard', name: 'probe_create', op: 'create' });
+      check('a value it cannot invent is refused', refused.status === 400 && /will not invent/.test(refused.body.error ?? ''), refused.body.error);
+      const removed = await postAt('/api/delete-example', { nodeId: 'example:TaskBoard.probe_page' });
+      check('an example can be deleted', removed.status === 200, removed.body.error);
+      check('add, edit, rename, delete leave the file byte for byte as it was', readFileSync(join(exDir, 'main.arc'), 'utf8') === original);
+    } catch (error) {
+      check('example harness', false, error.message);
+    } finally {
+      exChild.kill('SIGTERM');
+      rmSync(exDir, { recursive: true, force: true });
+    }
+  }
+
   // ---- deleting an operation an example calls: refuse first, then cut both
   {
     const delDir = mkdtempSync(join(tmpdir(), 'arcod-studio-del-'));

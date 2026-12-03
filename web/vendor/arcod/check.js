@@ -7,7 +7,9 @@ import { CLOUD_PROVIDERS, MANAGED_PROVIDERS, managedEndpoint, managedResource } 
 import { baseType, defaultValue } from './migrate.js';
 import { boundsOf, constraintOf, describeViolation, lengthArg, lengthBoundsOf, unknownFormatOf } from './constraints.js';
 import { isIsoInstant } from './instant.js';
-import { implCollisions, implImportBundle, implSignatureProblems } from './impl.js';
+import { implBodyKeyFor, implBodyName, implBodyPath, implCollisions, implImportBundle, implSignatureProblems, topLevelDeclarationSites } from './impl.js';
+import { runtimeTopLevelNames } from './emit/service.js';
+import { PYTHON_KV_MISSING_METHODS, pythonBodyIoMethods, pythonKvIoSurface, pythonUnsupported } from './emit/python.js';
 import { VERSIONS, isKnownVersion } from './versions.js';
 const WRITE_OPS = new Set(['set', 'del', 'put', 'push', 'incr', 'decr', 'update', 'write', 'delete']);
 // The HTTP methods a route may name. Anything else (or no method at all)
@@ -66,6 +68,43 @@ const FORBIDDEN_IN_MODEL = ['redis', 'postgres', 'postgresql', 'dynamodb', 'mysq
 function mentionsWord(text, word) {
     const escaped = word.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
     return new RegExp('(?<![A-Za-z0-9_])' + escaped + '(?![A-Za-z0-9_])', 'i').test(text);
+}
+// A003 reads the service block for provider words. A comment is prose, not a
+// binding: before B146 the raw slice made `// redis` or `/* postgres */` an
+// error. The mask blanks comments and keeps string literals verbatim — a URL
+// in a route or a use parameter is code, and a provider host there is still a
+// mention.
+export function maskComments(text) {
+    let out = '';
+    let index = 0;
+    while (index < text.length) {
+        const ch = text[index];
+        if (ch === '"') {
+            let end = index + 1;
+            while (end < text.length && text[end] !== '"')
+                end += text[end] === '\\' ? 2 : 1;
+            end = Math.min(end + 1, text.length);
+            out += text.slice(index, end);
+            index = end;
+            continue;
+        }
+        if (ch === '/' && text[index + 1] === '/') {
+            while (index < text.length && text[index] !== '\n')
+                index += 1;
+            continue;
+        }
+        if (ch === '/' && text[index + 1] === '*') {
+            index += 2;
+            while (index < text.length && !(text[index] === '*' && text[index + 1] === '/'))
+                index += 1;
+            index += 2;
+            out += ' ';
+            continue;
+        }
+        out += ch;
+        index += 1;
+    }
+    return out;
 }
 // An ssr page is rendered from a parameterless GET: that is the only shape a
 // server can answer before the browser has said anything.
@@ -191,6 +230,18 @@ export function check(mod, options = {}) {
                     diags.push(diag('A066', 'error', mod.file, param.loc, `services.${svc.name}.contract.${op.name}.params.${param.name}`, `parameter ${param.name} is declared twice in ${op.name}`, 'rename one of them'));
                 }
                 paramNames.add(param.name);
+            }
+            // A118 — a parameter default is a literal every runtime compiles in: an
+            // omitted parameter reads it in Node, Python and Go alike. Anything
+            // computed, or a null on a non-'?' parameter, cannot be one value in three
+            // runtimes, so it is a contract error and not a build-time guess.
+            for (const param of op.params) {
+                if (param.default === undefined)
+                    continue;
+                const resolved = defaultValue(mod, param.type, param.default);
+                if (resolved.ok)
+                    continue;
+                diags.push(diag('A118', 'error', mod.file, param.loc, `services.${svc.name}.contract.${op.name}.params.${param.name}`, `default of parameter ${param.name} is invalid: ${resolved.reason}`, 'use a literal of the parameter type'));
             }
         }
     }
@@ -833,7 +884,8 @@ export function check(mod, options = {}) {
     for (const svc of mod.services) {
         if (svc.external)
             continue;
-        const sourceSlice = mod.source.slice(svc.loc.offset, svc.loc.end);
+        // The slice is raw source; mask the comments first (B146).
+        const sourceSlice = maskComments(mod.source.slice(svc.loc.offset, svc.loc.end));
         const aliases = new Set(svc.uses.map((u) => u.alias));
         // A003 — provider, host or secret mentioned in the model. Match whole
         // words only: `messages_mysql` is a service name, not a binding, and a
@@ -1263,6 +1315,21 @@ export function check(mod, options = {}) {
                 }
             }
         }
+        // A119 — `is` names an error (B179). `reply.ok is true` parsed `true` as an
+        // error name, so check stayed quiet and the runtime answered "did not get
+        // that error": the reader saw a false value instead of a wrong spec.
+        for (const example of svc.examples) {
+            for (const section of [example.given, example.when, example.then]) {
+                for (const stmt of section) {
+                    walkExpr(stmt.expr, (expr) => {
+                        if (expr.kind !== 'is' || declaredErrorNames.has(expr.error))
+                            return;
+                        const value = expr.error === 'true' || expr.error === 'false';
+                        diags.push(diag('A119', 'error', mod.file, expr.loc, `services.${svc.name}.examples.${example.name}`, '`is` names an error; ' + expr.error + (value ? ' is a value' : ' is not a declared error') + ' — use =='));
+                    });
+                }
+            }
+        }
         // W039 — a handler for an error the contract does not list. Only `errors:`
         // reaches OpenAPI and the generated status map, so the fields filled by
         // `on error` would never be seen by a client.
@@ -1294,7 +1361,13 @@ export function check(mod, options = {}) {
         const bodies = svc.language === 'python' ? options.implPython : options.impl;
         const templated = svc.contract
             .filter((op) => op.kind === 'op' && templateFor(op.name))
-            .filter((op) => !(bodies && Object.prototype.hasOwnProperty.call(bodies, op.name)))
+            // A Python body is keyed <service>/<op> when it sits in its service
+            // folder, flat <op> otherwise, the same rule the node bodies use (B147).
+            // A Go body is impl/<service>/<op>.go, carried as implGo — the same
+            // evidence checkMissingImplBodies reads (B180): without it W018 called a
+            // body that exists unspecified.
+            .filter((op) => !(svc.language === 'go' && options.implGo?.has(svc.name + '/' + op.name) === true))
+            .filter((op) => implBodyKeyFor(bodies, svc.name, op.name) === null)
             .map((op) => op.name);
         if (templated.length > 0) {
             diags.push(diag('W018', 'warning', mod.file, svc.loc, `services.${svc.name}`, 'operation bodies are not specified: ' + templated.join(', '), 'arcod impl generates them, build --reference substitutes a demo body, scaffold leaves a TODO'));
@@ -1820,8 +1893,10 @@ export function check(mod, options = {}) {
     checkOrphanImplBodies(mod, diags, options.impl);
     checkIgnoredImplBodies(mod, diags, options.implIgnored);
     checkIgnoredImplDirs(mod, diags, options.implIgnoredDirs, importedDirs);
-    checkMissingImplBodies(mod, diags, options.impl, options.implScanned);
+    checkMissingImplBodies(mod, diags, options.impl, options.implScanned, options.implGo, options.implPython);
     checkServiceLanguage(mod, diags);
+    checkPythonUnsupported(mod, diags);
+    checkPythonKvBodies(mod, diags, options.implPython);
     checkImplLanguage(mod, diags, options.impl, options.implFlat);
     checkStatusOutcomeLiterals(mod, diags, options.impl);
     checkDuplicateImplBodies(mod, diags, options.implDuplicates);
@@ -1840,6 +1915,23 @@ export function checkImplCollisions(mod, diags, impl, lib) {
     for (const collision of implCollisions(files)) {
         diags.push(diag('A093', 'error', collision.file, { ...mod.loc, line: collision.line, endLine: collision.line }, 'impl.' + collision.op, 'duplicate top-level name "' + collision.name + '" in ' + collision.firstFile + ' and ' + collision.file, 'rename one of them, or keep the shared helper in one body and pass it in'));
     }
+    // A body lands in the generated service's top-level scope, beside the
+    // template's own bindings, so `const METRICS` is a SyntaxError the container
+    // reports after a successful build (B140). Only the names the template
+    // actually declares are refused; the list moves with the template.
+    const runtime = new Set(runtimeTopLevelNames());
+    for (const key of Object.keys(impl ?? {}).sort()) {
+        const op = implBodyName(key);
+        const file = implBodyPath(key);
+        const seen = new Set();
+        for (const site of topLevelDeclarationSites(impl[key])) {
+            const effective = site.name === op ? 'impl' + op.charAt(0).toUpperCase() + op.slice(1) : site.name;
+            if (!runtime.has(effective) || seen.has(effective))
+                continue;
+            seen.add(effective);
+            diags.push(diag('A093', 'error', file, { ...mod.loc, line: site.line, endLine: site.line }, 'impl.' + op, 'top-level name "' + site.name + '" is already bound by the generated runtime', 'rename it; the runtime owns ' + effective + ' at module scope'));
+        }
+    }
 }
 // A body file is keyed by the operation it implements: impl/totals.mjs is the
 // body of totals. The emitter only bundles a body whose name is in the service
@@ -1855,9 +1947,11 @@ export function checkOrphanImplBodies(mod, diags, impl) {
         for (const op of svc.contract)
             declared.add(op.name);
     for (const name of Object.keys(impl).sort()) {
-        if (declared.has(name))
+        // A nested body (Api/stats) implements the operation its last segment
+        // names; the folder only says which service owns it (B147).
+        if (declared.has(implBodyName(name)))
             continue;
-        diags.push(diag('W049', 'warning', 'impl/' + name + '.mjs', { ...mod.loc, line: 1, col: 1, endLine: 1, endCol: 1 }, 'impl.' + name, 'impl/' + name + '.mjs matches no operation', declared.size > 0
+        diags.push(diag('W049', 'warning', implBodyPath(name), { ...mod.loc, line: 1, col: 1, endLine: 1, endCol: 1 }, 'impl.' + name, implBodyPath(name) + ' matches no operation', declared.size > 0
             ? 'name the file after the operation it implements: ' + [...declared].sort().join(', ')
             : 'this module declares no operations, so no body file is bundled'));
     }
@@ -1907,9 +2001,13 @@ export function checkImplLanguage(mod, diags, impl, implFlat) {
         if (language === 'node')
             continue;
         for (const op of svc.contract) {
-            if (!Object.hasOwn(impl, op.name))
+            // The body may be flat or filed under this service's folder; either way
+            // an .mjs body for a Go/Python service is Node code under another label
+            // (B147: the folder must not hide it either).
+            const key = implBodyKeyFor(impl, svc.name, op.name);
+            if (key === null)
                 continue;
-            diags.push(diag('A105', 'error', 'impl/' + op.name + '.mjs', op.loc, 'services.' + svc.name + '.ops.' + op.name, 'service ' + svc.name + ' is language ' + language + ', but impl/' + op.name + '.mjs is a node body', 'name the body impl/' + op.name + (LANG_EXT[language] ?? '.mjs') + ' for the ' + language + ' emitter'));
+            diags.push(diag('A105', 'error', implBodyPath(key), op.loc, 'services.' + svc.name + '.ops.' + op.name, 'service ' + svc.name + ' is language ' + language + ', but ' + implBodyPath(key) + ' is a node body', 'name the body impl/' + svc.name + '/' + op.name + (LANG_EXT[language] ?? '.mjs') + ' for the ' + language + ' emitter'));
         }
     }
 }
@@ -1919,8 +2017,15 @@ export function checkImplLanguage(mod, diags, impl, implFlat) {
 // server bug from the client's side. An external service describes someone
 // else's API and a saga job is orchestrated by its steps, so neither owns a
 // body here.
-export function checkMissingImplBodies(mod, diags, impl, implScanned) {
+export function checkMissingImplBodies(mod, diags, impl, implScanned, implGo, implPython) {
     const needsBody = (svc) => svc.contract.filter((op) => !op.clauses.some((clause) => clause.kind === 'saga')).length;
+    // A Go body is spliced from impl/<service>/<op>.go, so the *.mjs map cannot
+    // see it; the caller passes the keys it found (B147).
+    const hasGoBody = (svc, op) => implGo?.has(svc.name + '/' + op.name) === true || implGo?.has(op.name) === true;
+    // A108/A106: a module with services in more than one language may not keep
+    // a flat impl/<op>.<ext> body (A106), so every missing-body hint below must
+    // name the service folder instead of teaching a layout check then refuses.
+    const mixedLanguages = new Set(mod.services.filter((svc) => !svc.external).map((svc) => svc.language ?? 'node')).size > 1;
     if (!impl) {
         // No body at all is a different silence from a half-filled impl/: one
         // warning per service says the project has not started, instead of one
@@ -1928,28 +2033,82 @@ export function checkMissingImplBodies(mod, diags, impl, implScanned) {
         if (!implScanned)
             return;
         for (const svc of mod.services) {
-            // A Python service reads impl/<op>.py, not .mjs (B108): the missing-body
-            // warning would name a file the kit never reads.
-            if (svc.external || svc.language === 'python' || needsBody(svc) === 0)
+            if (svc.external || needsBody(svc) === 0)
                 continue;
-            diags.push(diag('W052', 'warning', mod.file, svc.loc, 'services.' + svc.name, 'service ' + svc.name + ' has no body in impl/', 'add impl/<operation>.mjs for each operation, or its routes answer 501 NotImplemented'));
+            // A python service reads impl/<service>/<op>.py; the same per-service
+            // split as go, with the extension the python kit actually loads.
+            if (svc.language === 'python') {
+                const bodyless = svc.contract.filter((op) => !op.clauses.some((clause) => clause.kind === 'saga')
+                    && implBodyKeyFor(implPython, svc.name, op.name) === null);
+                if (bodyless.length === 0)
+                    continue;
+                if (bodyless.length === needsBody(svc)) {
+                    diags.push(diag('W052', 'warning', mod.file, svc.loc, 'services.' + svc.name, 'service ' + svc.name + ' has no body in impl/', 'add impl/' + svc.name + '/<operation>.py for each operation, or its routes answer 501 NotImplemented'));
+                }
+                else {
+                    for (const op of bodyless) {
+                        diags.push(diag('W050', 'warning', mod.file, op.loc, 'services.' + svc.name + '.ops.' + op.name, 'operation ' + op.name + ' has no body in impl/', 'add impl/' + svc.name + '/' + op.name + '.py, or the route answers 501 NotImplemented'));
+                    }
+                }
+                continue;
+            }
+            // "No *.mjs body" is not "no body" for a Go service: issue #69 had a Go
+            // service with every body in impl/<service>/<op>.go called body-less.
+            // Count its own files; a partly filled one gets the per-operation W050.
+            if (svc.language === 'go') {
+                const bodyless = svc.contract.filter((op) => !op.clauses.some((clause) => clause.kind === 'saga') && !hasGoBody(svc, op));
+                if (bodyless.length === 0)
+                    continue;
+                const goHint = (op) => 'add impl/' + svc.name + '/' + op.name + '.go, or the route answers 501 NotImplemented';
+                if (bodyless.length === needsBody(svc)) {
+                    diags.push(diag('W052', 'warning', mod.file, svc.loc, 'services.' + svc.name, 'service ' + svc.name + ' has no body in impl/', 'add impl/' + svc.name + '/<operation>.go for each operation, or its routes answer 501 NotImplemented'));
+                }
+                else {
+                    for (const op of bodyless) {
+                        diags.push(diag('W050', 'warning', mod.file, op.loc, 'services.' + svc.name + '.ops.' + op.name, 'operation ' + op.name + ' has no body in impl/', goHint(op)));
+                    }
+                }
+                continue;
+            }
+            diags.push(diag('W052', 'warning', mod.file, svc.loc, 'services.' + svc.name, 'service ' + svc.name + ' has no body in impl/', (mixedLanguages
+                ? 'add impl/' + svc.name + '/<operation>.mjs for each operation, or its routes answer 501 NotImplemented'
+                : 'add impl/<operation>.mjs for each operation, or its routes answer 501 NotImplemented')));
         }
         return;
     }
     for (const svc of mod.services) {
-        if (svc.external || svc.language === 'python')
+        if (svc.external)
             continue;
         for (const op of svc.contract) {
+            if (svc.language === 'python') {
+                if (implBodyKeyFor(implPython, svc.name, op.name) !== null)
+                    continue;
+                if (op.clauses.some((clause) => clause.kind === 'saga'))
+                    continue;
+                diags.push(diag('W050', 'warning', mod.file, op.loc, 'services.' + svc.name + '.ops.' + op.name, 'operation ' + op.name + ' has no body in impl/', 'add impl/' + svc.name + '/' + op.name + '.py, or the route answers 501 NotImplemented'));
+                continue;
+            }
             // A file that exists but holds nothing is reported by A096 ("declares no
             // function"), which already names that file. Saying "add impl/x.mjs"
             // next to it sends the author to a file they are looking at.
             // Own key, not `in`: an operation named toString has a body only when
-            // impl/toString.mjs exists, not because Object.prototype has one.
-            if (Object.hasOwn(impl, op.name))
+            // impl/toString.mjs exists, not because Object.prototype has one. A body
+            // under this service's folder answers this service alone (B147).
+            if (implBodyKeyFor(impl, svc.name, op.name) !== null)
+                continue;
+            if (svc.language === 'go' && hasGoBody(svc, op))
                 continue;
             if (op.clauses.some((clause) => clause.kind === 'saga'))
                 continue;
-            diags.push(diag('W050', 'warning', mod.file, op.loc, 'services.' + svc.name + '.ops.' + op.name, 'operation ' + op.name + ' has no body in impl/', 'add impl/' + op.name + '.mjs, or the route answers 501 NotImplemented'));
+            // The hint names a file the build will read: a Go service reads
+            // impl/<service>/<op>.go (a flat .mjs would be A105), and a mixed-language
+            // module refuses a flat body outright (A106).
+            const hintBody = svc.language === 'go'
+                ? 'add impl/' + svc.name + '/' + op.name + '.go'
+                : mixedLanguages
+                    ? 'add impl/' + svc.name + '/' + op.name + '.mjs'
+                    : 'add impl/' + op.name + '.mjs';
+            diags.push(diag('W050', 'warning', mod.file, op.loc, 'services.' + svc.name + '.ops.' + op.name, 'operation ' + op.name + ' has no body in impl/', hintBody + ', or the route answers 501 NotImplemented'));
         }
     }
 }
@@ -1994,8 +2153,27 @@ export function checkIgnoredImplBodies(mod, diags, ignored) {
         // is renamed in place, not moved up (which would make it the body of every
         // service).
         const folder = file.includes('/') ? file.slice(0, file.indexOf('/')) : null;
-        const target = folder ? 'impl/' + folder + '/<operation>.mjs' : 'impl/<operation>.mjs';
-        diags.push(diag('W051', 'warning', 'impl/' + file, { ...mod.loc, line: 1, col: 1, endLine: 1, endCol: 1 }, 'impl.' + file, 'impl/' + file + ' is not a .mjs body and is not bundled', 'rename it to ' + target + ': the build reads only .mjs bodies'));
+        // B155: the hint names the extension the owning language reads. Renaming a
+        // Go body ledger.js to <operation>.mjs named a file the Go build never
+        // reads; a flat .js in a one-language module has the same problem.
+        const owner = folder ? mod.services.find((item) => !item.external && item.name === folder) : undefined;
+        const languages = new Set(mod.services.filter((item) => !item.external).map((item) => item.language ?? 'node'));
+        const onlyLanguage = languages.size === 1 ? [...languages][0] : null;
+        const language = owner ? (owner.language ?? 'node') : folder ? 'node' : (onlyLanguage ?? 'node');
+        const ext = LANG_EXT[language] ?? '.mjs';
+        // A flat body is refused outright when the module builds more than one
+        // language (A106): the hint must send the author to the service folder,
+        // the same layout W052 asks for, not to impl/<op>.mjs.
+        const mixed = languages.size > 1;
+        const target = folder
+            ? 'impl/' + folder + '/<operation>' + ext
+            : mixed
+                ? 'impl/<service>/<operation>' + ext
+                : 'impl/<operation>' + ext;
+        const reason = mixed && !folder
+            ? 'this module builds more than one language, so each body lives under its service folder'
+            : 'the build reads only ' + ext + ' bodies';
+        diags.push(diag('W051', 'warning', 'impl/' + file, { ...mod.loc, line: 1, col: 1, endLine: 1, endCol: 1 }, 'impl.' + file, 'impl/' + file + ' is not a ' + ext + ' body and is not bundled', 'rename it to ' + target + ': ' + reason));
     }
 }
 // A body is keyed by its operation name, so two files for one operation cannot
@@ -2019,12 +2197,24 @@ export function checkDuplicateImplBodies(mod, diags, duplicates) {
 export function checkIgnoredImplDirs(mod, diags, dirs, imported = new Set()) {
     if (!dirs)
         return;
+    // The hint must name the extension this module actually builds: a go or
+    // python service cannot load a .mjs body, so "move it up as <op>.mjs" would
+    // send the author to a file the very next warning (W052) calls missing.
+    const languages = new Set(mod.services.filter((svc) => !svc.external).map((svc) => svc.language ?? 'node'));
+    const sole = languages.size === 1 ? [...languages][0] : null;
+    const hint = sole === 'go'
+        ? 'this module builds go bodies: the go kit reads impl/<service>/<operation>.go, not a .mjs file'
+        : sole === 'python'
+            ? 'this module builds python bodies: the build reads impl/<operation>.py, not a .mjs file'
+            : languages.size > 1
+                ? 'move each body under impl/<service>/ and keep the extension its service reads (.mjs for node, .go for go, .py for python)'
+                : 'move each body up to impl/ and name it after its operation: impl/<operation>.mjs (shared code goes in impl/lib.mjs)';
     for (const dir of dirs) {
         // A body may import a module from this folder (B97): then its files are
         // bundled, and saying they are never read would be false.
         if (imported.has(dir.name))
             continue;
-        diags.push(diag('W051', 'warning', 'impl/' + dir.name + '/', { ...mod.loc, line: 1, col: 1, endLine: 1, endCol: 1 }, 'impl.' + dir.name, 'impl/' + dir.name + '/ holds ' + dir.bodies + (dir.bodies === 1 ? ' .mjs body' : ' .mjs bodies') + ' the build never reads', 'move each body up to impl/ and name it after its operation: impl/<operation>.mjs (shared code goes in impl/lib.mjs)'));
+        diags.push(diag('W051', 'warning', 'impl/' + dir.name + '/', { ...mod.loc, line: 1, col: 1, endLine: 1, endCol: 1 }, 'impl.' + dir.name, 'impl/' + dir.name + '/ holds ' + dir.bodies + (dir.bodies === 1 ? ' .mjs body' : ' .mjs bodies') + ' the build never reads', hint));
     }
 }
 // The emitter bundles a body as `async function impl<Op>(input, io)` and calls
@@ -2037,6 +2227,93 @@ export function checkIgnoredImplDirs(mod, diags, dirs, imported = new Set()) {
 // runtime, where a typo answers 500; the declared outcomes are the vocabulary,
 // so a miss is an error here with the literal, its line and the declared names.
 const STATUS_OUTCOME = /\bstatus\s*:\s*(['"])([A-Za-z_][A-Za-z0-9_]*)\1/g;
+// Skips a quoted string starting at index; returns the index just past it.
+function skipString(source, index) {
+    const quote = source[index];
+    let cursor = index + 1;
+    while (cursor < source.length) {
+        if (source[cursor] === '\\') {
+            cursor += 2;
+            continue;
+        }
+        if (source[cursor] === quote)
+            return cursor + 1;
+        cursor += 1;
+    }
+    return cursor;
+}
+function objectLiteralAt(source, open) {
+    let depth = 0;
+    for (let index = open; index < source.length; index += 1) {
+        const char = source[index];
+        if (char === '"' || char === "'" || char === String.fromCharCode(96)) {
+            index = skipString(source, index) - 1;
+            continue;
+        }
+        if (char === '{')
+            depth += 1;
+        else if (char === '}') {
+            depth -= 1;
+            if (depth === 0)
+                return { text: source.slice(open, index + 1), start: open };
+        }
+    }
+    return null;
+}
+// The object literals a body actually returns: the one after return, and one
+// assigned to a name that a return statement hands back (the envelope variable).
+function returnedEnvelopes(source) {
+    const out = [];
+    const returned = new Set();
+    for (const match of source.matchAll(/\breturn\s+([A-Za-z_$][\w$]*)\s*;/g))
+        returned.add(match[1]);
+    for (const match of source.matchAll(/\breturn\s*\{/g)) {
+        const literal = objectLiteralAt(source, match.index + match[0].length - 1);
+        if (literal)
+            out.push(literal);
+    }
+    for (const match of source.matchAll(/\b(?:const|let|var)\s+([A-Za-z_$][\w$]*)\s*=\s*\{/g)) {
+        if (!returned.has(match[1]))
+            continue;
+        const literal = objectLiteralAt(source, match.index + match[0].length - 1);
+        if (literal)
+            out.push(literal);
+    }
+    return out;
+}
+// Top-level status entries of an envelope, as offsets into the body source.
+function envelopeStatuses(source, envelope) {
+    const out = [];
+    const text = envelope.text;
+    const entries = [];
+    let depth = 0;
+    let start = 1;
+    for (let index = 0; index < text.length; index += 1) {
+        const char = text[index];
+        if (char === '"' || char === "'" || char === String.fromCharCode(96)) {
+            index = skipString(text, index) - 1;
+            continue;
+        }
+        if (char === '{' || char === '[' || char === '(')
+            depth += 1;
+        else if (char === '}' || char === ']' || char === ')')
+            depth -= 1;
+        else if (char === ',' && depth === 1) {
+            entries.push({ start, end: index });
+            start = index + 1;
+        }
+    }
+    entries.push({ start, end: text.length - 1 });
+    for (const entry of entries) {
+        const segment = text.slice(entry.start, entry.end);
+        const match = segment.match(/^\s*status\s*:\s*(['"])([A-Za-z_][A-Za-z0-9_]*)\1/);
+        if (!match)
+            continue;
+        const name = match[2];
+        out.push({ name, at: envelope.start + entry.start + match[0].length - name.length - 1 });
+    }
+    return out;
+}
 export function checkStatusOutcomeLiterals(mod, diags, impl) {
     if (!impl)
         return;
@@ -2050,15 +2327,23 @@ export function checkStatusOutcomeLiterals(mod, diags, impl) {
             const named = declared.outcomes.filter((outcome) => outcome.name).map((outcome) => outcome.name);
             if (named.length === 0)
                 continue;
-            const source = impl[op.name];
+            const bodyKey = implBodyKeyFor(impl, svc.name, op.name);
+            if (bodyKey === null)
+                continue;
+            const source = impl[bodyKey];
             if (typeof source !== 'string')
                 continue;
-            for (const match of source.matchAll(STATUS_OUTCOME)) {
-                const name = match[2];
-                if (named.includes(name))
-                    continue;
-                const line = source.slice(0, match.index).split('\n').length;
-                diags.push(diag('A097', 'error', 'impl/' + op.name + '.mjs', { ...mod.loc, line, endLine: line }, 'services.' + svc.name + '.contract.' + op.name + '.' + name, 'operation ' + op.name + ' answers outcome "' + name + '", which its status clause does not declare', 'declare it in the clause or use one of: ' + named.join(', ')));
+            // Only the envelope the body returns names an outcome: a record field
+            // called status (issue #70) is data, not an answer, and a status nested
+            // in result is the record's own.
+            for (const envelope of returnedEnvelopes(source)) {
+                for (const found of envelopeStatuses(source, envelope)) {
+                    const name = found.name;
+                    if (named.includes(name))
+                        continue;
+                    const line = source.slice(0, found.at).split(String.fromCharCode(10)).length;
+                    diags.push(diag('A097', 'error', implBodyPath(bodyKey), { ...mod.loc, line, endLine: line }, 'services.' + svc.name + '.contract.' + op.name + '.' + name, 'operation ' + op.name + ' answers outcome "' + name + '", which its status clause does not declare', 'declare it in the clause or use one of: ' + named.join(', ')));
+                }
             }
         }
     }
@@ -2130,10 +2415,12 @@ export function checkImplEffects(mod, diags, impl) {
             if (op.kind !== 'op')
                 continue;
             // A plain object inherits toString and friends: an operation by that
-            // name has no body, and the prototype is not one.
-            if (!Object.hasOwn(impl, op.name))
+            // name has no body, and the prototype is not one. The body belongs to
+            // this service's folder first, the flat file second (B147).
+            const bodyKey = implBodyKeyFor(impl, svc.name, op.name);
+            if (bodyKey === null)
                 continue;
-            const body = impl[op.name];
+            const body = impl[bodyKey];
             if (!body)
                 continue;
             const seen = new Set();
@@ -2153,7 +2440,7 @@ export function checkImplEffects(mod, diags, impl) {
                         continue;
                     const capability = [...caps][0];
                     seen.add(method);
-                    diags.push(diag('A027', 'error', 'impl/' + op.name + '.mjs', loc, 'impl.' + op.name, 'body calls io.' + method + ', but the service declares no uses of ' + capability, 'add uses <alias>: ' + capability + ' or remove the call'));
+                    diags.push(diag('A027', 'error', implBodyPath(bodyKey), loc, 'impl.' + op.name, 'body calls io.' + method + ', but the service declares no uses of ' + capability, 'add uses <alias>: ' + capability + ' or remove the call'));
                     continue;
                 }
                 if (list.length !== 1)
@@ -2163,10 +2450,10 @@ export function checkImplEffects(mod, diags, impl) {
                     continue;
                 seen.add(method);
                 if (isDenied(svc.effects.deny, alias, effect)) {
-                    diags.push(diag('A021', 'error', 'impl/' + op.name + '.mjs', loc, 'impl.' + op.name, 'body calls io.' + method + ' (' + alias + '.' + effect + '), which the service denies', 'remove ' + alias + '.' + effect + ' from deny or stop calling it in the body'));
+                    diags.push(diag('A021', 'error', implBodyPath(bodyKey), loc, 'impl.' + op.name, 'body calls io.' + method + ' (' + alias + '.' + effect + '), which the service denies', 'remove ' + alias + '.' + effect + ' from deny or stop calling it in the body'));
                 }
                 else {
-                    diags.push(diag('A004', 'error', 'impl/' + op.name + '.mjs', loc, 'impl.' + op.name, 'body calls io.' + method + ' (' + alias + '.' + effect + '), which effects { allow … } does not name', 'add ' + alias + '.' + effect + ' to allow, or remove the call'));
+                    diags.push(diag('A004', 'error', implBodyPath(bodyKey), loc, 'impl.' + op.name, 'body calls io.' + method + ' (' + alias + '.' + effect + '), which effects { allow … } does not name', 'add ' + alias + '.' + effect + ' to allow, or remove the call'));
                 }
             }
         }
@@ -2479,6 +2766,18 @@ function checkSagas(mod, diags) {
             const sagaClause = op.clauses.find((c) => c.kind === 'saga');
             if (sagaClause && sagaClause.kind === 'saga' && !sagaNames.has(sagaClause.name)) {
                 diags.push(diag('A058', 'error', mod.file, sagaClause.loc, 'services.' + svc.name + '.contract.' + op.name, 'job runs undeclared saga ' + sagaClause.name, 'declare saga ' + sagaClause.name + ' in this service'));
+            }
+            // B149: the failure hook is the saga's only observable end, so a hook
+            // that names nothing (or a job with no saga to fail) is an error, not a
+            // silent no-op at 3am when the saga compensates.
+            const failureClause = op.clauses.find((c) => c.kind === 'failure');
+            if (failureClause && failureClause.kind === 'failure') {
+                if (!sagaClause) {
+                    diags.push(diag('A116', 'error', mod.file, failureClause.loc, 'services.' + svc.name + '.contract.' + op.name, 'on failure is only for a job that runs a saga', 'add saga: <name> to this job, or drop the hook'));
+                }
+                else if (!knownOps.has(svc.name + '.' + failureClause.op)) {
+                    diags.push(diag('A117', 'error', mod.file, failureClause.loc, 'services.' + svc.name + '.contract.' + op.name, 'on failure names unknown operation ' + failureClause.op, 'the hook is an own operation of ' + svc.name + ' taking step and error'));
+                }
             }
         }
     }
@@ -2854,6 +3153,12 @@ function mentionsBareAlias(svc, alias) {
     });
     for (const op of svc.contract) {
         for (const clause of op.clauses) {
+            // A consume clause is a use too: the job consumes that queue and the
+            // runtime wires it, so the alias never appears in an expression. Missing
+            // this made W011 call a declared queue unused on every consumer job
+            // (issue #69).
+            if (clause.kind === 'consume' && clause.source.split('.')[0] === alias)
+                return true;
             if (clause.kind === 'pre' || clause.kind === 'post' || clause.kind === 'onerror')
                 visit(clause.expr);
         }
@@ -3074,4 +3379,55 @@ function findCycle(pairs) {
         }
     }
     return null;
+}
+// B182: a Python kv body used to reach io names arcodio.py never defines —
+// io.load, io.save, io.takeIf, io.seen, io.scan and the entity family — and
+// the service answered 500 only when that line ran. check names the method
+// with the file and line before a build, the same way A115 names a missing
+// capability. The sql kit keeps its own effect table (PYTHON_SQL_EFFECTS), so
+// this gate is the kv door only.
+export function checkPythonKvBodies(mod, diags, implPython) {
+    if (!implPython)
+        return;
+    for (const svc of mod.services) {
+        if (svc.external || svc.language !== 'python')
+            continue;
+        if (storageKind(svc) !== 'kv')
+            continue;
+        for (const op of svc.contract) {
+            if (op.kind !== 'op' && op.kind !== 'job')
+                continue;
+            const key = implBodyKeyFor(implPython, svc.name, op.name);
+            if (key === null)
+                continue;
+            const source = implPython[key];
+            if (typeof source !== 'string')
+                continue;
+            const blamed = new Set();
+            for (const call of pythonBodyIoMethods(source)) {
+                if (!PYTHON_KV_MISSING_METHODS.has(call.method) || blamed.has(call.method))
+                    continue;
+                blamed.add(call.method);
+                diags.push(diag('A120', 'error', implBodyPath(key, '.py'), { ...mod.loc, line: call.line, endLine: call.line }, 'services.' + svc.name + '.contract.' + op.name + '.io.' + call.method, 'the Python kv kit does not carry io.' + call.method + '; a kv body may call ' + pythonKvIoSurface(), 'keep this body in node, or wait for the next Python slice'));
+            }
+        }
+    }
+}
+// B143: the build refuses a Python feature the kit does not carry, but that
+// refusal used to arrive only at `build --impl`. check has the same service in
+// hand, so it names the feature with the same words before a build starts.
+export function checkPythonUnsupported(mod, diags) {
+    for (const svc of mod.services) {
+        if (svc.external || svc.language !== 'python')
+            continue;
+        const loc = svc.languageLoc ?? svc.loc;
+        for (const missing of pythonUnsupported(mod, svc)) {
+            // Point at the clause that asks for the feature: a `uses mail: mail`
+            // line is a better address than the service header. A job is carried
+            // since B143, so its line must not be blamed for another feature.
+            const alias = missing.startsWith('uses ') ? missing.slice('uses '.length).split(':')[0].trim() : null;
+            const use = alias === null ? undefined : svc.uses.find((item) => item.alias === alias);
+            diags.push(diag('A115', 'error', mod.file, use?.loc ?? loc, 'services.' + svc.name, 'service ' + svc.name + ' is language: python, but the Python kit does not carry ' + missing + ' yet', 'keep the service in node or wait for the next Python slice'));
+        }
+    }
 }

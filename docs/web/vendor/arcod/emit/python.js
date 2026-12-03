@@ -1,0 +1,1804 @@
+import { contractOps, inputKinds, successStatus } from './contract.js?v=7f8cb81d';
+import { storageKind } from '../capabilities.js?v=7f8cb81d';
+import { endpointEnv } from '../providers.js?v=7f8cb81d';
+import { routeOf, storageTtlMs } from './service.js?v=7f8cb81d';
+import { baseType, fieldDefault } from '../migrate.js?v=7f8cb81d';
+import { PYTHON_SQL_EFFECTS, pythonLiteral, pythonSqlDockerLine } from './python-sql.js?v=7f8cb81d';
+// Features the first Python kit does not carry. It refuses by name instead of
+// generating a service that answers half the contract: a stub that 404s a
+// declared op is worse than a build error that says what is missing.
+export function pythonUnsupported(mod, svc) {
+    const names = [];
+    // kv (B108.3) and queue (B108.6) are the capabilities the kit carries: a
+    // body gets the arcodio facade for get/set/delete/has over redis and for
+    // publish/publishLater/dead/drop on the same broker. Every other store or
+    // effect is still a named refusal.
+    // sql (B108.8) is carried too, but only the record effects the facade has:
+    // a body that names find/aggregate/updateWhere/takeIf is refused here by
+    // name instead of reaching a method that does not exist and answering 500.
+    const sqlAlias = svc.uses.find((use) => use.capability === 'sql' || use.capability.endsWith('.sql'))?.alias;
+    for (const use of svc.uses) {
+        if (use.capability === 'kv' || use.capability.endsWith('.kv'))
+            continue;
+        if (use.capability === 'queue' || use.capability.endsWith('.queue'))
+            continue;
+        // ids (B108.8o): the facade gains new(), a v4 uuid from the stdlib; it
+        // needs no client and no binding, so it composes with every store.
+        if (use.capability === 'ids' || use.capability.endsWith('.ids'))
+            continue;
+        if (sqlAlias !== undefined && use.alias === sqlAlias)
+            continue;
+        names.push('uses ' + use.alias + ': ' + use.capability.replace(/^arcod\.std\./, ''));
+    }
+    if (sqlAlias !== undefined) {
+        // The queue and an external service compose: pythonMain wraps both
+        // facades in one Io, so a body reaches sql through store: and the queue or
+        // remote through the arcodio side. The remote table lives in arcodio.py and
+        // is called only for a declared alias, so there is no half-contract here.
+        // A second key store would be ambiguous: `store:` already answers get/set
+        // through arcod_kv, so a separate kv alias is refused by name instead of
+        // quietly reading the sql table under the other alias.
+        if (svc.uses.some((use) => use.capability === 'kv' || use.capability.endsWith('.kv'))) {
+            names.push('sql with kv in one service');
+        }
+        const prefix = sqlAlias + '.';
+        // Both spellings count: the service-level allow-list and a per-op clause.
+        const claimed = [...(svc.effects?.allow ?? [])];
+        for (const op of svc.contract) {
+            if (op.kind !== 'op')
+                continue;
+            const effects = op.clauses.find((clause) => clause.kind === 'effects');
+            if (effects && effects.kind === 'effects')
+                claimed.push(...effects.names);
+        }
+        for (const name of claimed) {
+            if (!name.startsWith(prefix))
+                continue;
+            const effect = name.slice(prefix.length);
+            if (!PYTHON_SQL_EFFECTS.has(effect))
+                names.push('sql effect ' + effect);
+        }
+    }
+    if (mod.uis.length > 0)
+        names.push('ui page');
+    if (svc.roles.length > 0)
+        names.push('roles');
+    if (svc.sagas.length > 0)
+        names.push('saga');
+    // job is carried (B143): the kit runs a consumer per job off
+    // arcod:q:<topic> on the Node wire. A job that drives a saga is still
+    // refused by the `saga` line below: a consumer that silently skips the
+    // saga would be worse than a build error.
+    if (svc.contract.some((op) => op.auth))
+        names.push('auth');
+    return [...new Set(names)];
+}
+// B182: the io words a Python kv body can actually call. arcodio.py defines
+// exactly these over a kv store. B193 carried the last one, updateWhere, so
+// the kv family is complete; the missing set beside the list is empty today,
+// and check (A120) and build still name any word a later slice adds to the
+// contract before the kit grows it — the runtime answer was an AttributeError
+// and a 500 on a service that had started cleanly.
+// B184: the same list fed one message in two places (check A120 and build)
+// while the set beside it still said "get/set/delete/has/counter/ping" after
+// B183 taught the facade load/save/seen/scan/takeIf — dead text that would
+// mislead the next slice. The order below is the order the message names, and
+// test/python-kv-body.test.ts pins it to the def lines of the generated
+// arcodio.py, so the prose cannot drift from the facade again.
+export const PYTHON_KV_IO_METHODS = Object.freeze([
+    'get', 'set', 'load', 'save', 'delete', 'has', 'counter', 'seen', 'scan', 'takeIf', 'fetch', 'insert', 'update', 'remove', 'find', 'count', 'aggregate', 'updateWhere', 'incr', 'ping',
+]);
+export function pythonKvIoSurface() {
+    const named = PYTHON_KV_IO_METHODS.map((method) => 'io.' + method);
+    return named.slice(0, -1).join(', ') + ' and ' + named[named.length - 1];
+}
+// B193: the entity family is complete, so nothing a kv body may call is
+// missing. The set stays as the seam the next contract word lands in, and the
+// test beside it pins this emptiness to CAPABILITIES.kv.
+export const PYTHON_KV_MISSING_METHODS = new Set([]);
+// The io calls in one body, comment lines excluded: a Python comment that
+// mentions io.takeIf is prose, not a call, and would otherwise blame a body
+// for a name it never runs.
+export function pythonBodyIoMethods(source) {
+    const found = [];
+    const lines = source.split(String.fromCharCode(10));
+    const pattern = /\bio\.([A-Za-z_][A-Za-z0-9_]*)\s*\(/g;
+    for (let index = 0; index < lines.length; index += 1) {
+        const code = lines[index];
+        const comment = code.indexOf('#');
+        const visible = comment < 0 ? code : code.slice(0, comment);
+        pattern.lastIndex = 0;
+        for (const match of visible.matchAll(pattern)) {
+            found.push({ method: match[1], line: index + 1 });
+        }
+    }
+    return found;
+}
+// queueBound: the service declares the queue capability, whatever alias it
+// bound it to. The facade is emitted from this, not from the presence of a
+// job, so a plain op can publish.
+function queueBound(svc) {
+    // A job consumes a queue without naming the capability, so the jobs count
+    // too: a service that only declares `job` still carries arcodio.py.
+    if (svc.contract.some((op) => op.kind === 'job'))
+        return true;
+    return svc.uses.some((use) => use.capability === 'queue' || use.capability.endsWith('.queue'));
+}
+export function pythonJobs(mod, svc) {
+    const jobs = [];
+    for (const op of svc.contract) {
+        if (op.kind !== 'job')
+            continue;
+        const consume = op.clauses.find((clause) => clause.kind === 'consume');
+        if (!consume || consume.kind !== 'consume')
+            continue;
+        const retry = op.clauses.find((clause) => clause.kind === 'retry');
+        jobs.push({
+            name: op.name,
+            // 'queue.orders.created' is alias plus topic; the wire key carries the
+            // topic alone, as in the Node and Go runtimes.
+            topic: consume.source.split('.').slice(1).join('.'),
+            params: op.params.map((param) => param.name),
+            retry: retry && retry.kind === 'retry' ? retry.value : 3,
+            declaresResult: op.returns !== null,
+            inputKinds: inputKinds(mod, op),
+        });
+    }
+    return jobs;
+}
+function pathPattern(path) {
+    const parts = path.split('/').map((part) => {
+        if (part.startsWith(':'))
+            return '(?P<' + part.slice(1) + '>[^/]+)';
+        return part.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+    });
+    return '^' + parts.join('/') + '$';
+}
+function pythonString(value) {
+    return JSON.stringify(value);
+}
+// A parameter default crosses into Python as the same literal the Node and Go
+// kits carry: a string stays a string, a whole number an int, and null becomes
+// the None a '?' parameter reads.
+function pythonValue(value) {
+    if (value === null)
+        return 'None';
+    if (typeof value === 'boolean')
+        return value ? 'True' : 'False';
+    if (typeof value === 'number')
+        return String(value);
+    return pythonString(value);
+}
+const ERROR_TABLE = [
+    ['Invalid', 400], ['Unauthorized', 401], ['Forbidden', 403], ['NotFound', 404],
+    ['Gone', 410], ['Conflict', 409], ['RateLimited', 429], ['Unavailable', 503],
+    ['NotImplemented', 501],
+];
+function opEntries(mod, svc) {
+    return contractOps(mod, svc.contract).filter((op) => op.route !== null);
+}
+// The consumer loop of one job (B143). It is runtime code, not body code: a
+// body stays a plain function of one message, and the retry/dead-letter rules
+// live in one place per language — this is the Node one, key for key.
+function pythonConsumer(job) {
+    const params = '[' + job.params.map(pythonString).join(', ') + ']';
+    const lines = [];
+    lines.push('def consume_' + job.name + '():');
+    lines.push('    """Drain arcod:q:' + job.topic + ' and run ' + job.name + ' on one message at a time.');
+    lines.push('');
+    lines.push('    A failed body is retried with the Node backoff and then written to the');
+    lines.push('    dead letter, so a Python service and a node publisher agree on the wire."""');
+    lines.push('    topic = ' + pythonString(job.topic));
+    lines.push('    retry = ' + job.retry);
+    lines.push('    params = ' + params);
+    lines.push('    failures = 0');
+    lines.push('    while True:');
+    lines.push('        try:');
+    lines.push('            raw = IO.receive(topic)');
+    lines.push('            if failures > 0:');
+    lines.push('                sys.stderr.write("arcod: queue " + topic + ": receive recovered after " + str(failures) + " failed attempt(s)\\n")');
+    lines.push('                failures = 0');
+    lines.push('        except Exception as error:');
+    lines.push('            # One line at the start of an outage and one every 300 polls');
+    lines.push('            # (~30s), as the Node runtime does: a broker down for an hour');
+    lines.push('            # must not write 36000 lines.');
+    lines.push('            failures = failures + 1');
+    lines.push('            if failures == 1 or failures % 300 == 0:');
+    lines.push('                sys.stderr.write("arcod: queue " + topic + ": receive failed (" + str(failures) + " in a row): " + str(error) + ", retrying\\n")');
+    lines.push('            time.sleep(QUEUE_POLL)');
+    lines.push('            continue');
+    lines.push('        if raw is None:');
+    lines.push('            time.sleep(QUEUE_POLL)');
+    lines.push('            continue');
+    lines.push('        try:');
+    lines.push('            envelope = json.loads(raw)');
+    lines.push('        except ValueError:');
+    lines.push('            # The topic and a fixed phrase only: the raw message is user data.');
+    lines.push('            sys.stderr.write("arcod: queue " + topic + ": unreadable message, moved to dead letter\\n")');
+    lines.push('            try:');
+    lines.push('                IO.toDead(topic, json.dumps({"payload": None, "attempts": 0, "lastError": "unreadable message"}))');
+    lines.push('            except Exception as error:');
+    lines.push('                sys.stderr.write("arcod: queue " + topic + ": could not record an unreadable message: " + str(error) + "\\n")');
+    lines.push('            continue');
+    lines.push('        payload = envelope.get("payload") if isinstance(envelope, dict) else None');
+    lines.push('        attempts = _attempts(envelope.get("attempts") if isinstance(envelope, dict) else 0)');
+    lines.push('        try:');
+    lines.push('            values = job_input(params, payload)');
+    for (const [name, kind] of Object.entries(job.inputKinds)) {
+        lines.push('            values[' + pythonString(name) + '] = coerce(' + pythonString(kind) + ', values.get(' + pythonString(name) + '))');
+    }
+    lines.push('            result = ' + job.name + '(values, IO)');
+    if (job.declaresResult) {
+        // A job that declares a result promises one: returning nothing means the
+        // body fell through, and acking it would lose the work.
+        lines.push('            if result is None:');
+        lines.push('                raise RuntimeError("consumer returned no result for its input")');
+    }
+    lines.push('        except Exception as error:');
+    lines.push('            attempts = attempts + 1');
+    lines.push('            last_error = str(error) or type(error).__name__');
+    lines.push('            try:');
+    lines.push('                if attempts > retry:');
+    lines.push('                    sys.stderr.write("arcod: queue " + topic + ": attempt " + str(attempts) + "/" + str(retry + 1) + " failed: " + last_error + ", moved to dead letter\\n")');
+    lines.push('                    IO.toDead(topic, json.dumps({"payload": payload, "attempts": attempts, "lastError": last_error}, separators=(",", ":"), ensure_ascii=False))');
+    lines.push('                else:');
+    lines.push('                    delay = retry_delay(attempts)');
+    lines.push('                    sys.stderr.write("arcod: queue " + topic + ": attempt " + str(attempts) + "/" + str(retry + 1) + " failed: " + last_error + ", requeued in " + str(int(delay * 1000)) + "ms\\n")');
+    lines.push('                    time.sleep(delay)');
+    lines.push('                    IO.requeue(topic, json.dumps({"payload": payload, "attempts": attempts}, separators=(",", ":"), ensure_ascii=False))');
+    lines.push('            except Exception as store_error:');
+    lines.push('                sys.stderr.write("arcod: queue " + topic + ": could not record a failed attempt: " + str(store_error) + "\\n")');
+    return lines.join('\n');
+}
+export function pythonMain(mod, svc, bodies = {}) {
+    const ops = opEntries(mod, svc);
+    const hasStore = storageKind(svc) === 'kv';
+    const hasSql = storageKind(svc) === 'sql';
+    const hasQueue = queueBound(svc);
+    const jobs = pythonJobs(mod, svc);
+    const hasRemote = mod.services.some((item) => item.external);
+    const hasIds = svc.uses.some((use) => use.capability === 'ids' || use.capability.endsWith('.ids'));
+    const carries = hasStore || hasQueue || hasRemote || hasSql;
+    const status = new Map();
+    for (const op of svc.contract)
+        if (op.kind === 'op')
+            status.set(op.name, successStatus(op));
+    const lines = [];
+    lines.push('#!/usr/bin/env python3');
+    lines.push('# Code generated from ' + mod.file + ' by arcod. DO NOT EDIT.');
+    lines.push('#');
+    lines.push('# A body from impl/*.py replaces the stub below. It is a plain function');
+    lines.push('# `def <op>(input, io)`: it returns the result value and raises');
+    lines.push('# ArcError(name) for a declared error. With `uses store: kv` io is the');
+    lines.push('# arcodio facade (get/set/delete/has over redis), queue publishing and');
+    lines.push('# io.remote for an external service; without any of them io is None and a');
+    lines.push('# body must not pretend it has one.');
+    lines.push('import datetime');
+    lines.push('import json');
+    lines.push('import os');
+    lines.push('import re');
+    lines.push('import sys');
+    // A job consumer runs beside the http server: one thread per job, so a
+    // slow body does not stop health checks or other routes.
+    if (jobs.length > 0) {
+        lines.push('import threading');
+        lines.push('import time');
+    }
+    lines.push('from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer');
+    lines.push('from urllib.parse import parse_qs, unquote, urlparse');
+    if (hasStore || hasQueue || hasRemote)
+        lines.push('import arcodio');
+    if (hasSql)
+        lines.push('import arcodsql');
+    if (hasIds)
+        lines.push('import uuid');
+    lines.push('');
+    lines.push('ERROR_STATUS = {');
+    for (const [name, code] of ERROR_TABLE)
+        lines.push('    ' + pythonString(name) + ': ' + code + ',');
+    lines.push('}');
+    lines.push('');
+    lines.push('');
+    // The Python face of `new Date()` in a Node body: a body cannot import
+    // anything, so the clock and the ISO text a datetime column wants are here.
+    lines.push('def now():');
+    lines.push('    \"\"\"Current UTC instant as ISO 8601 with a Z, the text a datetime column stores.\"\"\"');
+    lines.push('    return datetime.datetime.now(datetime.timezone.utc).isoformat().replace(\"+00:00\", \"Z\")');
+    lines.push('');
+    lines.push('');
+    lines.push('class ArcError(Exception):');
+    lines.push('    def __init__(self, name):');
+    lines.push('        super().__init__(name)');
+    lines.push('        self.name = name');
+    lines.push('');
+    let base = 'None';
+    if (hasSql && (hasQueue || hasRemote)) {
+        // sql and the arcodio side are two facades, not one: `store:` is the sql
+        // client, and the queue or the external services arrive through arcodio.
+        // A body still sees one io, and a name both sides carry (get/set)
+        // resolves to sql, because that is the declared store. arcodio.connect()
+        // opens no socket here: with no kv bound it only carries the remote table.
+        lines.push('SQL = arcodsql.connect()');
+        lines.push('CLIENT = arcodio.connect()');
+        lines.push('');
+        lines.push('');
+        lines.push('class Io:');
+        lines.push('    def __init__(self, sql, client):');
+        lines.push('        self._sql = sql');
+        lines.push('        self._client = client');
+        lines.push('');
+        lines.push('    def __getattr__(self, name):');
+        lines.push('        try:');
+        lines.push('            return getattr(self._sql, name)');
+        lines.push('        except AttributeError:');
+        lines.push('            return getattr(self._client, name)');
+        lines.push('');
+        lines.push('');
+        base = 'Io(SQL, CLIENT)';
+    }
+    else {
+        base = hasSql ? 'arcodsql.connect()' : carries ? 'arcodio.connect()' : 'None';
+    }
+    if (hasIds) {
+        // ids (B108.8o): `new()` is a v4 uuid from the stdlib, so it needs no
+        // client; a store still answers every other name through the base io.
+        lines.push('');
+        lines.push('');
+        lines.push('class IdsIo:');
+        lines.push('    def __init__(self, base):');
+        lines.push('        self._base = base');
+        lines.push('');
+        lines.push('    def new(self):');
+        lines.push('        return str(uuid.uuid4())');
+        lines.push('');
+        lines.push('    def __getattr__(self, name):');
+        lines.push('        return getattr(self._base, name)');
+        lines.push('');
+        lines.push('');
+        lines.push('IO = IdsIo(' + base + ')');
+    }
+    else {
+        lines.push('IO = ' + base);
+    }
+    lines.push('');
+    if (ops.length === 0)
+        lines.push('');
+    for (const op of ops) {
+        lines.push('');
+        const body = bodies[op.name];
+        if (body !== undefined) {
+            lines.push(body.trimEnd());
+            continue;
+        }
+        lines.push('def ' + op.name + '(input, io):');
+        lines.push('    raise ArcError("NotImplemented")');
+    }
+    for (const job of jobs) {
+        lines.push('');
+        const body = bodies[job.name];
+        if (body !== undefined) {
+            lines.push(body.trimEnd());
+            continue;
+        }
+        lines.push('def ' + job.name + '(input, io):');
+        lines.push('    raise ArcError("NotImplemented")');
+    }
+    lines.push('');
+    lines.push('ROUTES = [');
+    for (const op of ops)
+        lines.push('    (' + pythonString(op.route.method) + ', re.compile(' + pythonString(pathPattern(op.route.path)) + '), ' + pythonString(op.name) + '),');
+    lines.push(']');
+    lines.push('');
+    lines.push('SUCCESS = {');
+    for (const op of ops)
+        lines.push('    ' + pythonString(op.name) + ': ' + (status.get(op.name) ?? 200) + ',');
+    lines.push('}');
+    lines.push('');
+    lines.push('INPUT_KINDS = {');
+    for (const op of ops) {
+        const table = Object.entries(op.inputKinds);
+        if (table.length === 0)
+            continue;
+        lines.push('    ' + pythonString(op.name) + ': {');
+        for (const [name, kind] of table)
+            lines.push('        ' + pythonString(name) + ': ' + pythonString(kind) + ',');
+        lines.push('    },');
+    }
+    for (const job of jobs) {
+        const table = Object.entries(job.inputKinds);
+        if (table.length === 0)
+            continue;
+        lines.push('    ' + pythonString(job.name) + ': {');
+        for (const [name, kind] of table)
+            lines.push('        ' + pythonString(name) + ': ' + pythonString(kind) + ',');
+        lines.push('    },');
+    }
+    lines.push('}');
+    lines.push('');
+    lines.push('REQUIRED = {');
+    for (const op of ops) {
+        if (op.required.length === 0)
+            continue;
+        lines.push('    ' + pythonString(op.name) + ': [' + op.required.map((name) => pythonString(name)).join(', ') + '],');
+    }
+    lines.push('}');
+    lines.push('');
+    // Every non-'?' parameter, whether it is demanded or defaulted: none of them
+    // admits an explicit null (B171). The required list above is the subset the
+    // request must carry.
+    lines.push('STRICT = {');
+    for (const op of ops) {
+        if (op.strict.length === 0)
+            continue;
+        lines.push('    ' + pythonString(op.name) + ': [' + op.strict.map((name) => pythonString(name)).join(', ') + '],');
+    }
+    lines.push('}');
+    lines.push('');
+    lines.push('DEFAULTS = {');
+    for (const op of ops) {
+        const entries = Object.entries(op.defaults);
+        if (entries.length === 0)
+            continue;
+        lines.push('    ' + pythonString(op.name) + ': {');
+        for (const [name, item] of entries)
+            lines.push('        ' + pythonString(name) + ': ' + pythonValue(item.value) + ',');
+        lines.push('    },');
+    }
+    lines.push('}');
+    lines.push('');
+    lines.push('');
+    lines.push('def coerce(kind, value):');
+    lines.push('    if value is None:');
+    lines.push('        return None');
+    lines.push('    if kind == "int":');
+    lines.push('        return int(value)');
+    lines.push('    if kind in ("number", "decimal", "float"):');
+    lines.push('        return float(value)');
+    lines.push('    if kind == "bool":');
+    lines.push('        if isinstance(value, bool):');
+    lines.push('            return value');
+    lines.push('        return str(value).lower() in ("true", "1", "yes")');
+    lines.push('    return value');
+    lines.push('');
+    lines.push('');
+    lines.push('def dispatch(name, values):');
+    lines.push('    for field, kind in INPUT_KINDS.get(name, {}).items():');
+    lines.push('        values[field] = coerce(kind, values.get(field))');
+    lines.push('    return globals()[name](values, IO)');
+    if (jobs.length > 0) {
+        lines.push('');
+        lines.push('');
+        // The retry/dead-letter wire is the Node runtime one (B143): a Python
+        // consumer drains a topic a Node or Go publisher wrote, and the other
+        // way round, because the keys, the envelope and the backoff match.
+        lines.push('QUEUE_POLL = 0.1  # the Node runtime polls every 100ms');
+        lines.push('');
+        lines.push('');
+        lines.push('def _attempts(value):');
+        lines.push('    try:');
+        lines.push('        return int(value or 0)');
+        lines.push('    except (TypeError, ValueError):');
+        lines.push('        return 0');
+        lines.push('');
+        lines.push('');
+        lines.push('def retry_delay(attempts):');
+        lines.push('    """The Node backoff: 250ms, 500ms, 1s, ... capped at 30s."""');
+        lines.push('    delay = 0.25');
+        lines.push('    for _ in range(max(0, attempts - 1)):');
+        lines.push('        if delay >= 30.0:');
+        lines.push('            break');
+        lines.push('        delay *= 2');
+        lines.push('    return min(30.0, delay)');
+        lines.push('');
+        lines.push('');
+        lines.push('def job_input(params, payload):');
+        lines.push('    """The Node consumerInput: one parameter takes the field of that name,');
+        lines.push('    or the whole payload when it has no such field; several take their own');
+        lines.push('    fields and None where the publisher sent nothing."""');
+        lines.push('    if not params:');
+        lines.push('        return {}');
+        lines.push('    if len(params) == 1:');
+        lines.push('        name = params[0]');
+        lines.push('        if isinstance(payload, dict) and name in payload:');
+        lines.push('            return {name: payload[name]}');
+        lines.push('        return {name: payload}');
+        lines.push('    values = payload if isinstance(payload, dict) else {params[0]: payload}');
+        lines.push('    return {name: values.get(name) for name in params}');
+        for (const job of jobs) {
+            lines.push('');
+            lines.push('');
+            lines.push(pythonConsumer(job));
+        }
+    }
+    lines.push('');
+    lines.push('');
+    lines.push('class Handler(BaseHTTPRequestHandler):');
+    lines.push('    server_version = "arcod/python"');
+    lines.push('    # HEAD answers the GET route with the same status and headers but no');
+    lines.push('    # body, as the Node and Go runtimes do; without it Python answered 501.');
+    lines.push('    head_only = False');
+    lines.push('');
+    lines.push('    def do_HEAD(self):');
+    lines.push('        self.head_only = True');
+    lines.push('        self.route("GET")');
+    lines.push('');
+    lines.push('    def do_GET(self):');
+    lines.push('        self.route("GET")');
+    lines.push('');
+    lines.push('    def do_POST(self):');
+    lines.push('        self.route("POST")');
+    lines.push('');
+    lines.push('    def do_PUT(self):');
+    lines.push('        self.route("PUT")');
+    lines.push('');
+    lines.push('    def do_PATCH(self):');
+    lines.push('        self.route("PATCH")');
+    lines.push('');
+    lines.push('    def do_DELETE(self):');
+    lines.push('        self.route("DELETE")');
+    lines.push('');
+    lines.push('    def route(self, method):');
+    lines.push('        parsed = urlparse(self.path)');
+    lines.push('        path = unquote(parsed.path)');
+    lines.push('        if method == "GET" and path == "/healthz":');
+    if (hasSql) {
+        lines.push('            try:');
+        lines.push('                IO.ping()');
+        lines.push('            except Exception:');
+        lines.push('                return self.reply(503, {"status": "degraded", "sql": "down"})');
+        lines.push('            return self.reply(200, {"status": "ok", "service": ' + pythonString(svc.name) + ', "sql": "up"})');
+    }
+    else if (hasStore) {
+        // The probe names the store it pinged, like the Node and Go runtimes: a
+        // service whose redis is gone answers 503 degraded, not 200 ok.
+        lines.push('            try:');
+        lines.push('                IO.ping()');
+        lines.push('            except Exception:');
+        lines.push('                return self.reply(503, {"status": "degraded", "kv": "down"})');
+        lines.push('            return self.reply(200, {"status": "ok", "service": ' + pythonString(svc.name) + ', "kv": "up"})');
+    }
+    else {
+        lines.push('            return self.reply(200, {"status": "ok", "service": ' + pythonString(svc.name) + '})');
+    }
+    lines.push('        for verb, pattern, name in ROUTES:');
+    lines.push('            if verb != method:');
+    lines.push('                continue');
+    lines.push('            match = pattern.match(path)');
+    lines.push('            if not match:');
+    lines.push('                continue');
+    lines.push('            values = match.groupdict()');
+    // parse_qs drops a blank value by default: '?q=' then looked like an absent
+    // parameter and a required one answered 400. Presence and emptiness differ.
+    lines.push('            for key, found in parse_qs(parsed.query, keep_blank_values=True).items():');
+    lines.push('                values[key] = found[-1]');
+    lines.push('            length = int(self.headers.get("content-length") or 0)');
+    lines.push('            if length:');
+    lines.push('                raw = self.rfile.read(length)');
+    lines.push('                # GET, HEAD and DELETE carry their parameters in the URL, as the');
+    lines.push('                # Node and Go runtimes and the generated client already do; a body');
+    lines.push('                # is drained so keep-alive stays correct, then ignored.');
+    lines.push('                if method in ("GET", "HEAD", "DELETE"):');
+    lines.push('                    raw = b""');
+    lines.push('                if raw:');
+    lines.push('                    try:');
+    lines.push('                        body = json.loads(raw)');
+    lines.push('                    except ValueError:');
+    lines.push('                        return self.reply(400, {"error": "Invalid", "message": "body is not JSON"})');
+    lines.push('                    if not isinstance(body, dict):');
+    lines.push('                        return self.reply(400, {"error": "Invalid", "message": "body must be a JSON object"})');
+    lines.push('                    values.update(body)');
+    lines.push('            # A required parameter is a promise of presence, not of value:');
+    lines.push('            # ?q= is an empty string, an absent q is Invalid (B167).');
+    lines.push('            missing = [field for field in REQUIRED.get(name, []) if field not in values]');
+    lines.push('            if missing:');
+    lines.push('                return self.reply(400, {"error": "Invalid", "message": "missing parameter " + missing[0]})');
+    lines.push('            # A non-? parameter is not null, not even an explicit one; a');
+    lines.push('            # declared default fills only an omitted parameter (B171).');
+    lines.push('            for field in STRICT.get(name, []):');
+    lines.push('                if field in values and values[field] is None:');
+    lines.push('                    return self.reply(400, {"error": "Invalid", "message": "parameter " + field + " must not be null"})');
+    lines.push('            for key, fallback in DEFAULTS.get(name, {}).items():');
+    lines.push('                if key not in values:');
+    lines.push('                    values[key] = fallback');
+    lines.push('            try:');
+    lines.push('                result = dispatch(name, values)');
+    lines.push('            except ArcError as error:');
+    lines.push('                name = error.name');
+    lines.push('                return self.reply(ERROR_STATUS.get(name, 500), {"error": name, "message": name.lower()})');
+    if (hasStore) {
+        // B185: an entity failure out of arcodio.py is the declared error the
+        // contract names (a taken id is Conflict, a bad record Invalid), the same
+        // way the Node adapter raises it — not a 500 with a Python trace.
+        lines.push('            except arcodio.ArcodioError as error:');
+        lines.push('                return self.reply(ERROR_STATUS.get(error.name, 500), {"error": error.name, "message": str(error)})');
+    }
+    if (hasSql) {
+        // A typed sql failure becomes the declared error the contract already
+        // names: a duplicate key is Conflict, a missing row NotFound, a bad
+        // record Invalid -- never a 500 with a driver trace.
+        lines.push('            except arcodsql.SqlConflict:');
+        lines.push('                return self.reply(409, {"error": "Conflict", "message": "conflict"})');
+        lines.push('            except arcodsql.SqlNotFound:');
+        lines.push('                return self.reply(404, {"error": "NotFound", "message": "not found"})');
+        lines.push('            except arcodsql.SqlInvalid as error:');
+        lines.push('                return self.reply(400, {"error": "Invalid", "message": str(error)})');
+        lines.push('            except arcodsql.SqlError:');
+        lines.push('                return self.reply(500, {"error": "Internal", "message": "internal error"})');
+    }
+    lines.push('            except Exception:');
+    lines.push('                return self.reply(500, {"error": "Internal", "message": "internal error"})');
+    lines.push('            return self.reply(SUCCESS.get(name, 200), result)');
+    lines.push('        return self.reply(404, {"error": "NotFound", "message": "no such route"})');
+    lines.push('');
+    lines.push('    def reply(self, code, value):');
+    lines.push('        raw = json.dumps(value).encode("utf-8")');
+    lines.push('        self.send_response(code)');
+    lines.push('        self.send_header("content-type", "application/json")');
+    lines.push('        self.send_header("content-length", str(len(raw)))');
+    lines.push('        self.end_headers()');
+    lines.push('        if not self.head_only:');
+    lines.push('            self.wfile.write(raw)');
+    lines.push('');
+    lines.push('    def log_message(self, fmt, *args):');
+    lines.push('        sys.stderr.write("arcod: " + (fmt % args) + "\\n")');
+    lines.push('');
+    lines.push('');
+    lines.push('def main():');
+    lines.push('    port = int(os.environ.get("PORT") or 3000)');
+    if (jobs.length > 0) {
+        // The consumers start with the service and keep draining while it serves:
+        // a job does not wait for an http request to exist.
+        lines.push('    for worker in (' + jobs.map((job) => 'consume_' + job.name).join(', ') + (jobs.length === 1 ? ',):' : '):'));
+        lines.push('        threading.Thread(target=worker, daemon=True).start()');
+    }
+    lines.push('    server = ThreadingHTTPServer(("0.0.0.0", port), Handler)');
+    lines.push('    print("arcod python service ' + svc.name + ' listening on " + str(port), file=sys.stderr)');
+    lines.push('    server.serve_forever()');
+    lines.push('');
+    lines.push('');
+    lines.push('if __name__ == "__main__":');
+    lines.push('    main()');
+    lines.push('');
+    return lines.join('\n');
+}
+export function pythonDockerfile(carries = false, sql = null) {
+    // A sql service carries arcodsql.py, and carries arcodio.py too when the
+    // same service also declares a queue or an external service: the wrapper
+    // imports both, so a one-file COPY would fail at import time.
+    const copied = ['main.py'];
+    if (sql !== null)
+        copied.push('arcodsql.py');
+    if (carries)
+        copied.push('arcodio.py');
+    const copies = 'COPY ' + copied.join(' ') + ' ./';
+    return [
+        'FROM python:3.12-slim',
+        'WORKDIR /app',
+        // The only third-party dependencies of the kit: the client of the store
+        // the service declared. A service without sql installs nothing.
+        ...(sql !== null ? [pythonSqlDockerLine(sql)] : []),
+        copies,
+        'EXPOSE 3000',
+        'CMD ["python3", "main.py"]',
+        '',
+    ].join('\n');
+}
+// The arcodio module of a Python service (B108.3). It is deliberately the
+// same facade the Node and Go runtimes expose for kv: the key a body names is
+// stored under 'msg:<key>' in the record shape { b, h }, so a Python service
+// and a Node service on one redis read each other's values. `del` is a Python
+// keyword, so the effect `del` is `io.delete(key)` here; get/set/has keep
+// their names. The client speaks RESP over a socket per command, stdlib only:
+// the Docker image stays python:3.12-slim with no pip install.
+// B185: the entity tables a Python kv body reaches by name. The layout is the
+// Node and Go one — the id of a record lives under '<entity, lowercased>:<id>'
+// in the envelope { b, h }, and a declared unique tuple claims
+// 'unique:<entity>:<fields>:<json values>' — so fetch in Python reads what
+// insert in Node wrote, and one redis serves both. Only the record shapes of
+// the module are listed; a body that names any other name gets Invalid, the
+// same answer the Node adapter gives.
+function pythonKvTables(mod, svc) {
+    const uniques = {};
+    for (const rule of svc.rules) {
+        if (rule.kind !== 'unique')
+            continue;
+        const entity = rule.path.split('.')[0];
+        (uniques[entity] ??= []).push(rule.fields);
+    }
+    const tables = {};
+    for (const decl of mod.types) {
+        if (decl.type.kind !== 'record')
+            continue;
+        // A default is a static scalar (A059 rejects anything else), so it travels
+        // as a literal: a record fetched after a field gained a default answers
+        // the same shape in Python as in Node.
+        const defaults = {};
+        for (const field of decl.type.fields) {
+            const value = fieldDefault(mod, field);
+            if (value !== undefined)
+                defaults[field.name] = value;
+        }
+        tables[decl.name] = {
+            prefix: decl.name.toLowerCase() + ':',
+            columns: decl.type.fields.map((field) => field.name),
+            // B188: incr may only move a declared numeric field; the base type
+            // decides, as it does for the Node adapter.
+            numeric: decl.type.fields.filter((field) => ['int', 'float', 'number', 'decimal'].includes(baseType(mod, field.type))).map((field) => field.name),
+            unique: uniques[decl.name] ?? [],
+            defaults,
+        };
+    }
+    return tables;
+}
+export function pythonArcodio(mod, svc) {
+    const ttl = storageTtlMs(svc);
+    const hasKv = storageKind(svc) === 'kv';
+    const hasQueue = queueBound(svc);
+    // An external service is a client, not a store: the facade carries
+    // io.remote(service, op, input) for every declared route, with the base URL
+    // read from endpointEnv(alias), so a body never builds a host name.
+    const externals = mod.services.filter((item) => item.external);
+    const hasRemote = externals.length > 0;
+    const remoteTable = {};
+    for (const external of externals) {
+        for (const op of external.contract) {
+            if (op.kind !== 'op')
+                continue;
+            const route = routeOf(op) ?? '';
+            const method = (route.split(' ')[0] || 'GET').toUpperCase();
+            const path = route.split(' ').slice(1).join(' ') || '/' + op.name;
+            remoteTable[external.name + '.' + op.name] = { method, path, env: endpointEnv(external.name) };
+        }
+    }
+    const lines = [];
+    lines.push('#!/usr/bin/env python3');
+    lines.push('# Code generated from ' + mod.file + ' by arcod. DO NOT EDIT.');
+    lines.push('#');
+    lines.push('# What a body reaches for through `io`. The key layout (\'msg:<id>\') and the');
+    lines.push('# stored envelope { b, h } match the Node and Go runtimes, so services on one');
+    lines.push('# redis read the same records. `del` is a Python keyword, so the capability');
+    lines.push('# effect `del` is io.delete(key); get/set/has keep their names. The queue');
+    lines.push('# side (B108.6) uses the Node runtime wire: RPUSH on \'arcod:q:<topic>\' with');
+    lines.push('# the envelope { payload, attempts }, \'<topic>:later\' scored by the due');
+    lines.push('# millisecond, and \'<topic>:dead\' for the dead letter, so a Python service');
+    lines.push('# and a Node service on one broker drain each other\'s topics.');
+    lines.push('import json');
+    lines.push('import os');
+    lines.push('import socket');
+    if (hasKv) {
+        // B187: a guarded update holds a lease while it re-reads, and the token
+        // must be unique to the holder.
+        lines.push('import time');
+        lines.push('import uuid');
+    }
+    if (hasQueue) {
+        lines.push('import itertools');
+        lines.push('import time');
+    }
+    if (hasRemote) {
+        lines.push('import re');
+        lines.push('import urllib.error');
+        lines.push('import urllib.request');
+        lines.push('from urllib.parse import quote, urlencode');
+    }
+    lines.push('');
+    lines.push('TIMEOUT_S = 5.0');
+    lines.push('TTL_MS = ' + ttl);
+    if (hasKv) {
+        // B183: the same one-step compare-and-delete the Node kit uses, so a
+        // Python take cannot lose a race between GET and DEL.
+        const luaTake = [
+            "local v = redis.call('GET', KEYS[1])",
+            'if not v then',
+            "  if redis.call('EXISTS', KEYS[2]) == 1 then return 'gone' end",
+            "  return 'missing'",
+            'end',
+            "if v ~= ARGV[1] then return 'conflict' end",
+            "redis.call('DEL', KEYS[1])",
+            "if ARGV[2] == '0' then",
+            "  redis.call('SET', KEYS[2], '1')",
+            'else',
+            "  redis.call('SET', KEYS[2], '1', 'PX', ARGV[2])",
+            'end',
+            "return 'ok'",
+        ].join(String.fromCharCode(10));
+        lines.push('LUA_TAKE_IF = ' + JSON.stringify(luaTake));
+        // B187: the lease of a guarded update is released only by its holder —
+        // the same compare-and-delete the Node kit runs, so an expired lease is
+        // never unlocked by the writer that lost it.
+        const luaUnlock = [
+            "if redis.call('GET', KEYS[1]) == ARGV[1] then",
+            "  return redis.call('DEL', KEYS[1])",
+            'end',
+            'return 0',
+        ].join(String.fromCharCode(10));
+        lines.push('LUA_UNLOCK = ' + JSON.stringify(luaUnlock));
+        // B185: the tables the entity pair below reads by name, and the typed
+        // failure main.py turns into the declared status. The claim a unique
+        // tuple writes is the Node one, byte for byte.
+        lines.push('TABLES = ' + pythonLiteral(pythonKvTables(mod, svc)));
+        lines.push('');
+        lines.push('');
+        lines.push('class ArcodioError(Exception):');
+        lines.push('    \"\"\"A typed entity failure: main.py maps .name to the declared status.\"\"\"');
+        lines.push('');
+        lines.push('    def __init__(self, name, message=None):');
+        lines.push('        super().__init__(message or name)');
+        lines.push('        self.name = name');
+        lines.push('');
+        lines.push('');
+        lines.push('def _unique_key(entity, fields, values):');
+        lines.push('    return \"unique:\" + entity + \":\" + fields + \":\" + json.dumps(values, separators=(\",\", \":\"), ensure_ascii=False)');
+        // B187: the lease a guarded update holds while it re-reads and writes —
+        // a value with a TTL, not a flag (the Node lease, same 5 s hold and 10 s
+        // wait), so a writer that dies does not lock the record forever.
+        lines.push('def _lease(io, key, token, what):');
+        lines.push('    deadline = time.time() + 10.0');
+        lines.push('    while io._call("SET", key, token, "PX", "5000", "NX") is None:');
+        lines.push('        if time.time() >= deadline:');
+        lines.push('            raise ArcodioError("Conflict", what + ": the record stayed locked")');
+        lines.push('        time.sleep(0.005)');
+        lines.push('');
+        lines.push('');
+    }
+    if (hasQueue) {
+        lines.push('# The namespace the Node queue runtime writes under (B25).');
+        lines.push('QUEUE_PREFIX = \"arcod:q:\"');
+        lines.push('# publishLater members must stay distinct: a sorted set holds one copy of');
+        lines.push('# a member, so two identical payloads would collapse into one.');
+        lines.push('_LATER_SEQ = itertools.count(1)');
+    }
+    if (hasRemote) {
+        lines.push('# The external services this module may call: the contract gives the');
+        lines.push('# route, the environment gives the base URL (endpointEnv of the alias).');
+        lines.push('REMOTE = ' + JSON.stringify(remoteTable, null, 4));
+        lines.push('REMOTE_TIMEOUT_S = 5.0');
+        lines.push('');
+        lines.push('');
+        lines.push('class RemoteError(RuntimeError):');
+        lines.push('    pass');
+    }
+    lines.push('');
+    lines.push('');
+    lines.push('class RedisError(RuntimeError):');
+    lines.push('    pass');
+    lines.push('');
+    lines.push('');
+    lines.push('def _read_reply(stream):');
+    lines.push('    line = stream.readline()');
+    lines.push('    if not line:');
+    lines.push('        raise RedisError("redis closed the connection")');
+    lines.push('    kind, body = line[:1], line[1:].rstrip(b"\\r\\n")');
+    lines.push('    if kind == b"+":');
+    lines.push('        return body.decode("utf-8")');
+    lines.push('    if kind == b"-":');
+    lines.push('        raise RedisError(body.decode("utf-8"))');
+    lines.push('    if kind == b":":');
+    lines.push('        return int(body)');
+    lines.push('    if kind == b"$":');
+    lines.push('        size = int(body)');
+    lines.push('        if size < 0:');
+    lines.push('            return None');
+    lines.push('        return stream.read(size + 2)[:-2].decode("utf-8")');
+    lines.push('    if kind == b"*":');
+    lines.push('        count = int(body)');
+    lines.push('        if count < 0:');
+    lines.push('            return None');
+    lines.push('        return [_read_reply(stream) for _ in range(count)]');
+    lines.push('    raise RedisError("unexpected reply: " + repr(kind))');
+    lines.push('');
+    lines.push('');
+    lines.push('class Redis:');
+    lines.push('    """One command per connection: no shared socket, so threads cannot race."""');
+    lines.push('');
+    lines.push('    def __init__(self, host, port):');
+    lines.push('        self.host = host');
+    lines.push('        self.port = port');
+    lines.push('');
+    lines.push('    def call(self, *args):');
+    lines.push('        sock = socket.create_connection((self.host, self.port), TIMEOUT_S)');
+    lines.push('        try:');
+    lines.push('            sock.settimeout(TIMEOUT_S)');
+    lines.push('            payload = bytearray()');
+    lines.push('            payload.extend(("*%d\\r\\n" % len(args)).encode("utf-8"))');
+    lines.push('            for arg in args:');
+    lines.push('                raw = str(arg).encode("utf-8")');
+    lines.push('                payload.extend(("$%d\\r\\n" % len(raw)).encode("utf-8"))');
+    lines.push('                payload.extend(raw)');
+    lines.push('                payload.extend(b"\\r\\n")');
+    lines.push('            sock.sendall(bytes(payload))');
+    lines.push('            return _read_reply(sock.makefile("rb"))');
+    lines.push('        finally:');
+    lines.push('            sock.close()');
+    lines.push('');
+    lines.push('');
+    // B194: `arcod test` hands a service KV_DRIVER=memory. Node and Go read
+    // that env; the Python kit only knew KV_URL/KV_HOST, so a python kv body
+    // could not run under the example harness at all. This is the same store in
+    // process, answering the command names the generated Io already sends, so
+    // the facade does not know which one it holds. B195: the PX/EX deadline is
+    // kept beside the value and aged on read, so a short-lived demo row expires
+    // instead of living until the process ends.
+    for (const line of [
+        'class MemoryStore:',
+        '    """KV_DRIVER=memory: the in-process store arcod test hands a service."""',
+        '',
+        '    def __init__(self):',
+        '        self.data = {}',
+        '',
+        '    def _now_ms(self):',
+        '        return time.monotonic() * 1000.0',
+        '',
+        '    # B195: a PX/EX write carries its deadline beside the value, and every read',
+        '    # drops the row it can no longer serve, as the go memory driver does. A row',
+        '    # written without a deadline stays until DEL, as on redis without PX.',
+        '    def _live(self, key):',
+        '        entry = self.data.get(key)',
+        '        if entry is None:',
+        '            return None',
+        '        value, expires = entry',
+        '        if expires is not None and expires <= self._now_ms():',
+        '            del self.data[key]',
+        '            return None',
+        '        return value',
+        '',
+        '    def call(self, *args):',
+        '        cmd = str(args[0]).upper()',
+        '        if cmd == "GET":',
+        '            return self._live(str(args[1]))',
+        '        if cmd == "SET":',
+        '            key = str(args[1])',
+        '            value = args[2]',
+        '            flags = [str(item).upper() for item in args[3:]]',
+        '            if "NX" in flags and self._live(key) is not None:',
+        '                return None',
+        '            expires = None',
+        '            for unit, scale in (("PX", 1.0), ("EX", 1000.0)):',
+        '                if unit in flags:',
+        '                    place = flags.index(unit)',
+        '                    ttl = int(flags[place + 1]) if place + 1 < len(flags) else 0',
+        '                    if ttl > 0:',
+        '                        expires = self._now_ms() + ttl * scale',
+        '                    break',
+        '            self.data[key] = (str(value), expires)',
+        '            return "OK"',
+        '        if cmd == "DEL":',
+        '            key = str(args[1])',
+        '            self._live(key)',
+        '            return 1 if self.data.pop(key, None) is not None else 0',
+        '        if cmd == "EXISTS":',
+        '            return 1 if self._live(str(args[1])) is not None else 0',
+        '        if cmd == "INCRBY":',
+        '            key = str(args[1])',
+        '            current = self._live(key)',
+        '            entry = self.data.get(key)',
+        '            expires = entry[1] if entry is not None else None',
+        '            value = int(current or 0) + int(args[2])',
+        '            self.data[key] = (str(value), expires)',
+        '            return value',
+        '        if cmd == "PING":',
+        '            return "PONG"',
+        '        if cmd == "KEYS":',
+        '            pattern = str(args[1])',
+        '            keys = list(self.data.keys())',
+        '            if pattern.endswith("*"):',
+        '                prefix = pattern[:-1]',
+        '                keys = [key for key in keys if key.startswith(prefix)]',
+        '            else:',
+        '                keys = [key for key in keys if key == pattern]',
+        '            return [key for key in keys if self._live(key) is not None]',
+        '        if cmd == "EVAL":',
+        '            script = str(args[1])',
+        '            count = int(args[2])',
+        '            keys = [str(args[3 + index]) for index in range(count)]',
+        '            argv = [str(item) for item in args[3 + count:]]',
+        '            if script == LUA_TAKE_IF:',
+        '                current = self._live(keys[0])',
+        '                if current is None:',
+        '                    return "gone" if self._live(keys[1]) is not None else "missing"',
+        '                if current != argv[0]:',
+        '                    return "conflict"',
+        '                del self.data[keys[0]]',
+        '                ttl = int(argv[1]) if len(argv) > 1 else 0',
+        '                expires = self._now_ms() + ttl if ttl > 0 else None',
+        '                self.data[keys[1]] = ("1", expires)',
+        '                return "ok"',
+        '            if script == LUA_UNLOCK:',
+        '                if self._live(keys[0]) == argv[0]:',
+        '                    del self.data[keys[0]]',
+        '                    return 1',
+        '                return 0',
+        '            raise RedisError("arcodio: memory store does not carry this script")',
+        '        raise RedisError("arcodio: memory store does not carry " + cmd)',
+        '',
+        '',
+    ])
+        lines.push(line);
+    lines.push('class Io:');
+    lines.push('    def __init__(self, redis, queue):');
+    lines.push('        self.redis = redis');
+    lines.push('        self.queue = queue');
+    lines.push('');
+    if (hasRemote) {
+        lines.push('    def remote(self, service, op, input=None, options=None):');
+        lines.push('        return _remote_call(service, op, input, options)');
+        lines.push('');
+    }
+    if (hasKv) {
+        lines.push('    def _call(self, *args):');
+        lines.push('        if self.redis is None:');
+        lines.push('            raise RedisError("arcodio: no kv store is bound to this service")');
+        lines.push('        return self.redis.call(*args)');
+        lines.push('');
+        lines.push('    def get(self, key):');
+        lines.push('        raw = self._call("GET", "msg:" + key)');
+        lines.push('        if raw is None:');
+        lines.push('            return None');
+        lines.push('        try:');
+        lines.push('            record = json.loads(raw)');
+        lines.push('        except ValueError:');
+        lines.push('            return raw');
+        lines.push('        if isinstance(record, dict) and "b" in record:');
+        lines.push('            return record["b"]');
+        lines.push('        return raw');
+        lines.push('');
+        lines.push('    def set(self, key, value):');
+        lines.push('        record = {"b": value, "h": None}');
+        lines.push('        # The same bytes the Node runtime writes: no separator spaces and no');
+        lines.push('        # \\u escapes, so a takeIf comparison sees one string on both sides.');
+        lines.push('        text = json.dumps(record, separators=(",", ":"), ensure_ascii=False)');
+        lines.push('        args = ["SET", "msg:" + key, text]');
+        lines.push('        if TTL_MS > 0:');
+        lines.push('            args.extend(["PX", str(TTL_MS)])');
+        lines.push('        self._call(*args)');
+        lines.push('');
+        lines.push('    def delete(self, key):');
+        lines.push('        return self._call("DEL", "msg:" + key) > 0');
+        lines.push('');
+        lines.push('    def load(self, key):');
+        lines.push('        "The record envelope io.save writes, not just its body (B183)."');
+        lines.push('        raw = self._call("GET", "msg:" + key)');
+        lines.push('        if raw is None:');
+        lines.push('            return None');
+        lines.push('        try:');
+        lines.push('            record = json.loads(raw)');
+        lines.push('        except ValueError:');
+        lines.push('            return {"b": raw, "h": None}');
+        lines.push('        if isinstance(record, dict) and "b" in record:');
+        lines.push('            return record');
+        lines.push('        return {"b": raw, "h": None}');
+        lines.push('');
+        lines.push('    def save(self, key, record):');
+        lines.push('        if isinstance(record, dict):');
+        lines.push('            body = record.get("b")');
+        lines.push('            head = record.get("h")');
+        lines.push('        else:');
+        lines.push('            body, head = record, None');
+        lines.push('        text = json.dumps({"b": body, "h": head}, separators=(",", ":"), ensure_ascii=False)');
+        lines.push('        args = ["SET", "msg:" + key, text]');
+        lines.push('        if TTL_MS > 0:');
+        lines.push('            args.extend(["PX", str(TTL_MS)])');
+        lines.push('        self._call(*args)');
+        lines.push('');
+        lines.push('    def ping(self):');
+        lines.push('        return self._call("PING")');
+        lines.push('');
+        lines.push('    def has(self, key):');
+        lines.push('        return self._call("EXISTS", "msg:" + key) > 0');
+        lines.push('');
+        lines.push('    def counter(self, key, by=1):');
+        lines.push('        # A counter is one integer at the raw key, not a record (B174): the');
+        lines.push('        # same namespace io.KV.Incr writes in Go, so a polyglot module');
+        lines.push('        # numbers one resource.');
+        lines.push('        return self._call("INCRBY", key, int(by))');
+        lines.push('');
+        lines.push('    def seen(self, key):');
+        lines.push('        # The marker io.takeIf leaves behind: the record is gone, but the');
+        lines.push('        # answer must be Gone, not NotFound.');
+        lines.push('        return self._call("EXISTS", "gone:" + key) > 0');
+        lines.push('');
+        lines.push('    def takeIf(self, key, record):');
+        lines.push('        "One compare-and-delete: the same EVAL the Node kit runs (B183)."');
+        lines.push('        expected = json.dumps(record, separators=(",", ":"), ensure_ascii=False)');
+        lines.push('        reply = self._call("EVAL", LUA_TAKE_IF, "2", "msg:" + key, "gone:" + key, expected, str(TTL_MS))');
+        lines.push('        return reply == "ok"');
+        lines.push('');
+        lines.push('    def scan(self):');
+        lines.push('        "Every stored record as {id, b}, the shape io.scan answers (B183)."');
+        lines.push('        keys = self._call("KEYS", "msg:*") or []');
+        lines.push('        items = []');
+        lines.push('        for stored in keys:');
+        lines.push('            ident = stored[len("msg:"):]');
+        lines.push('            items.append({"id": ident, "b": self.get(ident)})');
+        lines.push('        return items');
+        lines.push('');
+        // B187: update is the fourth word of the entity family. A missing id is
+        // NotFound, a patch cannot move the id, and a unique tuple that changes
+        // releases the old claim before it takes the new one — the Node answers,
+        // including the { if } precondition. The guard holds a lease while it
+        // re-reads, so two racing patches see one winner and the loser gets the
+        // declared Conflict, not a silently last-write-wins record.
+        lines.push('    def update(self, entity, id, patch, guard=None):');
+        lines.push('        meta = TABLES.get(entity)');
+        lines.push('        if meta is None:');
+        lines.push('            raise ArcodioError("Invalid", "update " + str(entity) + ": unknown entity")');
+        lines.push('        if not isinstance(patch, dict):');
+        lines.push('            raise ArcodioError("Invalid", "update " + str(entity) + ": the patch must be an object")');
+        lines.push('        if patch.get("id") is not None and str(patch.get("id")) != str(id):');
+        lines.push('            raise ArcodioError("Invalid", "update " + str(entity) + ": id cannot be changed")');
+        lines.push('        expected = None');
+        lines.push('        if guard is not None:');
+        lines.push('            if not isinstance(guard, dict):');
+        lines.push('                raise ArcodioError("Invalid", "update " + str(entity) + ": the precondition must be an object like { if: { version: 3 } }")');
+        lines.push('            for name in guard:');
+        lines.push('                if name != "if":');
+        lines.push('                    raise ArcodioError("Invalid", "update " + str(entity) + ": unknown precondition " + json.dumps(name) + "; use if")');
+        lines.push('            expected = guard.get("if")');
+        lines.push('            if not isinstance(expected, dict) or len(expected) == 0:');
+        lines.push('                raise ArcodioError("Invalid", "update " + str(entity) + ": if must be a non-empty object of field values")');
+        lines.push('            for field, want in expected.items():');
+        lines.push('                if isinstance(want, (dict, list)):');
+        lines.push('                    raise ArcodioError("Invalid", "update " + str(entity) + ": a guard on " + str(field) + " needs one value; operator guards are not carried by the Python kv kit")');
+        lines.push('        key = meta["prefix"] + str(id)');
+        lines.push('');
+        lines.push('        def write():');
+        lines.push('            raw = self.get(key)');
+        lines.push('            if raw is None:');
+        lines.push('                raise ArcodioError("NotFound")');
+        lines.push('            base = raw if isinstance(raw, dict) else {}');
+        lines.push('            if expected is not None:');
+        lines.push('                for field, want in expected.items():');
+        lines.push('                    if base.get(field) != want:');
+        lines.push('                        raise ArcodioError("Conflict", "update " + str(entity) + ": the record changed")');
+        lines.push('            value = dict(base)');
+        lines.push('            value.update(patch)');
+        lines.push('            if value.get("id") is None:');
+        lines.push('                value["id"] = id');
+        lines.push('            claimed = []');
+        lines.push('            released = []');
+        lines.push('            for group in meta["unique"]:');
+        lines.push('                before = [base.get(field) for field in group]');
+        lines.push('                after = [value.get(field) for field in group]');
+        lines.push('                if before == after:');
+        lines.push('                    continue');
+        lines.push('                if all(item is not None for item in before):');
+        lines.push('                    released.append(_unique_key(entity, ",".join(group), before))');
+        lines.push('                if any(item is None for item in after):');
+        lines.push('                    continue');
+        lines.push('                claim = _unique_key(entity, ",".join(group), after)');
+        lines.push('                args = ["SET", claim, "1", "NX"]');
+        lines.push('                if TTL_MS > 0:');
+        lines.push('                    args.extend(["PX", str(TTL_MS)])');
+        lines.push('                if self._call(*args) is None:');
+        lines.push('                    for item in claimed:');
+        lines.push('                        self._call("DEL", item)');
+        lines.push('                    raise ArcodioError("Conflict")');
+        lines.push('                claimed.append(claim)');
+        lines.push('            text = json.dumps({"b": value, "h": None}, separators=(",", ":"), ensure_ascii=False)');
+        lines.push('            args = ["SET", "msg:" + key, text]');
+        lines.push('            if TTL_MS > 0:');
+        lines.push('                args.extend(["PX", str(TTL_MS)])');
+        lines.push('            self._call(*args)');
+        lines.push('            for item in released:');
+        lines.push('                self._call("DEL", item)');
+        lines.push('            for field, fallback in meta["defaults"].items():');
+        lines.push('                if field not in value:');
+        lines.push('                    value[field] = fallback');
+        lines.push('            for field in meta["columns"]:');
+        lines.push('                if field not in value:');
+        lines.push('                    value[field] = None');
+        lines.push('            return value');
+        lines.push('');
+        lines.push('        if expected is None:');
+        lines.push('            return write()');
+        lines.push('        lock_key = "lock:" + key');
+        lines.push('        token = str(uuid.uuid4())');
+        lines.push('        _lease(self, lock_key, token, "update " + str(entity))');
+        lines.push('        try:');
+        lines.push('            return write()');
+        lines.push('        finally:');
+        lines.push('            self._call("EVAL", LUA_UNLOCK, "1", lock_key, token)');
+        // B188: incr is a read-modify-write, so it holds the same lease update
+        // takes: two increments of one record do not lose a step, and a missing id
+        // is NotFound. The field must be declared numeric and hold a number — the
+        // answers the Node adapter gives.
+        lines.push('    def incr(self, entity, id, field, by):');
+        lines.push('        meta = TABLES.get(entity)');
+        lines.push('        if meta is None:');
+        lines.push('            raise ArcodioError("Invalid", "incr " + str(entity) + ": unknown entity")');
+        lines.push('        if field not in meta["numeric"]:');
+        lines.push('            raise ArcodioError("Invalid", "incr " + str(entity) + ": field " + json.dumps(field) + " is not numeric")');
+        lines.push('        if isinstance(by, bool) or not isinstance(by, (int, float)):');
+        lines.push('            raise ArcodioError("Invalid", "incr " + str(entity) + ": step must be a number")');
+        lines.push('        key = meta["prefix"] + str(id)');
+        lines.push('        lock_key = "lock:" + key');
+        lines.push('        token = str(uuid.uuid4())');
+        lines.push('        _lease(self, lock_key, token, "incr " + str(entity))');
+        lines.push('        try:');
+        lines.push('            raw = self.get(key)');
+        lines.push('            if raw is None:');
+        lines.push('                raise ArcodioError("NotFound")');
+        lines.push('            base = raw if isinstance(raw, dict) else {}');
+        lines.push('            current = base.get(field)');
+        lines.push('            if current is not None and (isinstance(current, bool) or not isinstance(current, (int, float))):');
+        lines.push('                raise ArcodioError("Invalid", "incr " + str(entity) + ": field " + json.dumps(field) + " is not numeric")');
+        lines.push('            value = dict(base)');
+        lines.push('            value[field] = (current or 0) + by');
+        lines.push('            text = json.dumps({"b": value, "h": None}, separators=(",", ":"), ensure_ascii=False)');
+        lines.push('            args = ["SET", "msg:" + key, text]');
+        lines.push('            if TTL_MS > 0:');
+        lines.push('                args.extend(["PX", str(TTL_MS)])');
+        lines.push('            self._call(*args)');
+        lines.push('            return value[field]');
+        lines.push('        finally:');
+        lines.push('            self._call("EVAL", LUA_UNLOCK, "1", lock_key, token)');
+        // B190: find is the read half of the entity family. The kit answers the same
+        // shape the Node adapter does — { items: [{ id, value }], next } — with
+        // where filters by equality, order ("qty" or "-qty"), and a limit that
+        // defaults to 50 and caps at 500. Operator filters and opaque cursors are
+        // not carried: they need the query the Node store executes, so a body that
+        // needs them stays in node, and the Python kit refuses rather than silently
+        // ignoring half a query.
+        for (const line of [
+            '    def find(self, entity, query=None):',
+            '        meta = TABLES.get(entity)',
+            '        if meta is None:',
+            '            raise ArcodioError("Invalid", "find " + str(entity) + ": unknown entity")',
+            '        opts = query or {}',
+            '        if not isinstance(opts, dict):',
+            '            raise ArcodioError("Invalid", "find " + str(entity) + ": the query must be an object")',
+            '        where = opts.get("where") or {}',
+            '        if not isinstance(where, dict):',
+            '            raise ArcodioError("Invalid", "find " + str(entity) + ": where must be an object")',
+            '        for field, want in where.items():',
+            '            if field not in meta["columns"]:',
+            '                raise ArcodioError("Invalid", "find " + str(entity) + ": unknown field " + json.dumps(field))',
+            '            if isinstance(want, (dict, list)):',
+            '                raise ArcodioError("Invalid", "find " + str(entity) + ": a filter on " + json.dumps(field) + " needs one value; operator filters are not carried by the Python kv kit")',
+            '        order = opts.get("order") or []',
+            '        if isinstance(order, str):',
+            '            order = [order]',
+            '        rules = []',
+            '        for rule in order:',
+            '            if not isinstance(rule, str) or not rule:',
+            '                raise ArcodioError("Invalid", "find " + str(entity) + ": order entries are field names")',
+            '            name = rule[1:] if rule.startswith("-") else rule',
+            '            if name not in meta["columns"]:',
+            '                raise ArcodioError("Invalid", "find " + str(entity) + ": unknown order field " + json.dumps(name))',
+            '            rules.append((name, -1 if rule.startswith("-") else 1))',
+            '        requested = opts.get("limit")',
+            '        limit = 50',
+            '        if isinstance(requested, (int, float)) and not isinstance(requested, bool) and requested > 0:',
+            '            limit = min(500, int(requested))',
+            '        if opts.get("cursor") is not None:',
+            '            raise ArcodioError("Invalid", "find " + str(entity) + ": the Python kv kit pages by limit only; ask for the first page")',
+            '        prefix = meta["prefix"]',
+            '        items = []',
+            '        for stored in self._call("KEYS", "msg:" + prefix + "*") or []:',
+            '            ident = str(stored)[len("msg:" + prefix):]',
+            '            raw = self.get(prefix + ident)',
+            '            if raw is None:',
+            '                continue',
+            '            value = dict(raw) if isinstance(raw, dict) else {}',
+            '            for field, fallback in meta["defaults"].items():',
+            '                if field not in value:',
+            '                    value[field] = fallback',
+            '            if value.get("id") is None:',
+            '                value["id"] = ident',
+            '            matched = True',
+            '            for field, want in where.items():',
+            '                if value.get(field) != want:',
+            '                    matched = False',
+            '                    break',
+            '            if matched:',
+            '                items.append({"id": ident, "value": value})',
+            '',
+            '        def sort_key(value):',
+            '            # Numbers before strings, nulls last: the same order a Node body',
+            '            # sees, without raising on a field that mixes types.',
+            '            if value is None:',
+            '                return (2, 0, "")',
+            '            if isinstance(value, bool):',
+            '                return (0, int(value), "")',
+            '            if isinstance(value, (int, float)):',
+            '                return (0, value, "")',
+            '            return (1, 0, str(value))',
+            '',
+            '        items.sort(key=lambda item: item["id"])',
+            '        for name, direction in reversed(rules):',
+            '            items.sort(key=lambda item: sort_key(item["value"].get(name)), reverse=direction < 0)',
+            '        return {"items": items[:limit], "next": None}',
+        ])
+            lines.push(line);
+        // B191: count answers the same filters find takes, without building a page:
+        // a body that asks "how many" must not read 500 rows and hope. aggregate is
+        // still named by A120 — it needs the query shapes a SQL store executes.
+        for (const line of [
+            '    def count(self, entity, query=None):',
+            '        meta = TABLES.get(entity)',
+            '        if meta is None:',
+            '            raise ArcodioError("Invalid", "count " + str(entity) + ": unknown entity")',
+            '        opts = query or {}',
+            '        if not isinstance(opts, dict):',
+            '            raise ArcodioError("Invalid", "count " + str(entity) + ": the query must be an object")',
+            '        where = opts.get("where") or {}',
+            '        if not isinstance(where, dict):',
+            '            raise ArcodioError("Invalid", "count " + str(entity) + ": where must be an object")',
+            '        for field, want in where.items():',
+            '            if field not in meta["columns"]:',
+            '                raise ArcodioError("Invalid", "count " + str(entity) + ": unknown field " + json.dumps(field))',
+            '            if isinstance(want, (dict, list)):',
+            '                raise ArcodioError("Invalid", "count " + str(entity) + ": a filter on " + json.dumps(field) + " needs one value; operator filters are not carried by the Python kv kit")',
+            '        prefix = meta["prefix"]',
+            '        total = 0',
+            '        for stored in self._call("KEYS", "msg:" + prefix + "*") or []:',
+            '            ident = str(stored)[len("msg:" + prefix):]',
+            '            raw = self.get(prefix + ident)',
+            '            if raw is None:',
+            '                continue',
+            '            value = dict(raw) if isinstance(raw, dict) else {}',
+            '            matched = True',
+            '            for field, want in where.items():',
+            '                if value.get(field) != want:',
+            '                    matched = False',
+            '                    break',
+            '            if matched:',
+            '                total += 1',
+            '        return total',
+        ])
+            lines.push(line);
+        // B192: aggregate reads a total over one numeric field — sum/avg/min/max —
+        // with the same equality filters count takes. A report that silently sums
+        // text is worse than a 400, so an unknown op, an unknown field and a
+        // non-numeric field are Invalid, exactly as the Node store answers. sum of
+        // no rows is 0; avg/min/max of no rows is None.
+        for (const line of [
+            '    def aggregate(self, entity, query=None):',
+            '        meta = TABLES.get(entity)',
+            '        if meta is None:',
+            '            raise ArcodioError("Invalid", "aggregate " + str(entity) + ": unknown entity")',
+            '        opts = query or {}',
+            '        if not isinstance(opts, dict):',
+            '            raise ArcodioError("Invalid", "aggregate " + str(entity) + ": the query must be an object")',
+            '        op = str(opts.get("op") or "")',
+            '        if op not in ("sum", "avg", "min", "max"):',
+            '            raise ArcodioError("Invalid", "aggregate: unknown op " + json.dumps(op) + "; use sum, avg, min or max")',
+            '        field = str(opts.get("field") or "")',
+            '        if field not in meta["columns"]:',
+            '            raise ArcodioError("Invalid", "aggregate: unknown field " + json.dumps(field))',
+            '        if field not in meta["numeric"]:',
+            '            raise ArcodioError("Invalid", "aggregate: field " + json.dumps(field) + " is not numeric")',
+            '        where = opts.get("where") or {}',
+            '        if not isinstance(where, dict):',
+            '            raise ArcodioError("Invalid", "count " + str(entity) + ": where must be an object")',
+            '        for name, want in where.items():',
+            '            if name not in meta["columns"]:',
+            '                raise ArcodioError("Invalid", "aggregate " + str(entity) + ": unknown field " + json.dumps(name))',
+            '            if isinstance(want, (dict, list)):',
+            '                raise ArcodioError("Invalid", "aggregate " + str(entity) + ": a filter on " + json.dumps(name) + " needs one value; operator filters are not carried by the Python kv kit")',
+            '        prefix = meta["prefix"]',
+            '        total = 0',
+            '        seen = 0',
+            '        best = None',
+            '        for stored in self._call("KEYS", "msg:" + prefix + "*") or []:',
+            '            ident = str(stored)[len("msg:" + prefix):]',
+            '            raw = self.get(prefix + ident)',
+            '            if raw is None:',
+            '                continue',
+            '            value = dict(raw) if isinstance(raw, dict) else {}',
+            '            matched = True',
+            '            for name, want in where.items():',
+            '                if value.get(name) != want:',
+            '                    matched = False',
+            '                    break',
+            '            if not matched:',
+            '                continue',
+            '            cell = value.get(field)',
+            '            if cell is None:',
+            '                continue',
+            '            if isinstance(cell, bool) or not isinstance(cell, (int, float)):',
+            '                raise ArcodioError("Invalid", "aggregate: field " + json.dumps(field) + " is not numeric")',
+            '            seen += 1',
+            '            total += cell',
+            '            if best is None or (cell < best if op == "min" else cell > best if op == "max" else False):',
+            '                best = cell',
+            '        if op == "sum":',
+            '            return total',
+            '        if seen == 0:',
+            '            return None',
+            '        if op == "avg":',
+            '            return total / seen',
+            '        return best',
+        ])
+            lines.push(line);
+        // B193: updateWhere is the last word of the entity family: one filter, one
+        // patch and a count instead of a 409. Each matching record is re-checked
+        // under the same lease update takes, so two racing patches see one winner
+        // and {inc}/{dec} never lose a step. The patch is a record patch with one
+        // arithmetic step per field (Node's patchChanges): a literal writes, {inc}
+        // and {dec} move a declared numeric field, and a typo such as {incr: 1} is a
+        // literal — the Node answer, not a silent different one.
+        for (const line of [
+            '    def updateWhere(self, entity, where, patch):',
+            '        meta = TABLES.get(entity)',
+            '        if meta is None:',
+            '            raise ArcodioError("Invalid", "updateWhere " + str(entity) + ": unknown entity")',
+            '        if not isinstance(where, dict):',
+            '            raise ArcodioError("Invalid", "updateWhere " + str(entity) + ": where must be an object")',
+            '        if not isinstance(patch, dict):',
+            '            raise ArcodioError("Invalid", "updateWhere " + str(entity) + ": patch must be an object")',
+            '        for field, want in where.items():',
+            '            if field not in meta["columns"]:',
+            '                raise ArcodioError("Invalid", "updateWhere " + str(entity) + ": unknown field " + json.dumps(field))',
+            '            if isinstance(want, (dict, list)):',
+            '                raise ArcodioError("Invalid", "updateWhere " + str(entity) + ": a filter on " + json.dumps(field) + " needs one value; operator filters are not carried by the Python kv kit")',
+            '        if patch.get("id") is not None:',
+            '            raise ArcodioError("Invalid", "updateWhere " + str(entity) + ": id cannot be changed")',
+            '        changes = []',
+            '        for field, item in patch.items():',
+            '            if field not in meta["columns"]:',
+            '                raise ArcodioError("Invalid", "updateWhere " + str(entity) + ": unknown field " + json.dumps(field))',
+            '            keys = list(item.keys()) if isinstance(item, dict) else []',
+            '            step = keys[0] if len(keys) == 1 and keys[0] in ("inc", "dec") else None',
+            '            if step is None:',
+            '                changes.append((field, item, False))',
+            '                continue',
+            '            if field not in meta["numeric"]:',
+            '                raise ArcodioError("Invalid", "updateWhere " + str(entity) + ": " + str(field) + " is not numeric")',
+            '            amount = item[step]',
+            '            if isinstance(amount, bool) or not isinstance(amount, (int, float)):',
+            '                raise ArcodioError("Invalid", "updateWhere " + str(entity) + ": " + step + " of " + str(field) + " must be a number")',
+            '            changes.append((field, amount if step == "inc" else -amount, True))',
+            '        prefix = meta["prefix"]',
+            '        updated = 0',
+            '        record = None',
+            '        for stored in self._call("KEYS", "msg:" + prefix + "*") or []:',
+            '            ident = str(stored)[len("msg:" + prefix):]',
+            '            raw = self.get(prefix + ident)',
+            '            if raw is None:',
+            '                continue',
+            '            base = dict(raw) if isinstance(raw, dict) else {}',
+            '            for field, fallback in meta["defaults"].items():',
+            '                if field not in base:',
+            '                    base[field] = fallback',
+            '            matched = True',
+            '            for field, want in where.items():',
+            '                if base.get(field) != want:',
+            '                    matched = False',
+            '                    break',
+            '            if not matched:',
+            '                continue',
+            '            lock_key = "lock:" + prefix + ident',
+            '            token = str(uuid.uuid4())',
+            '            _lease(self, lock_key, token, "updateWhere " + str(entity))',
+            '            try:',
+            '                raw = self.get(prefix + ident)',
+            '                if raw is None:',
+            '                    continue',
+            '                base = dict(raw) if isinstance(raw, dict) else {}',
+            '                for field, fallback in meta["defaults"].items():',
+            '                    if field not in base:',
+            '                        base[field] = fallback',
+            '                matched = True',
+            '                for field, want in where.items():',
+            '                    if base.get(field) != want:',
+            '                        matched = False',
+            '                        break',
+            '                if not matched:',
+            '                    continue',
+            '                value = dict(base)',
+            '                for field, amount, add in changes:',
+            '                    if add:',
+            '                        current = value.get(field)',
+            '                        if current is not None and (isinstance(current, bool) or not isinstance(current, (int, float))):',
+            '                            raise ArcodioError("Invalid", "updateWhere " + str(entity) + ": " + str(field) + " is not numeric")',
+            '                        value[field] = (current or 0) + amount',
+            '                    else:',
+            '                        value[field] = amount',
+            '                if value.get("id") is None:',
+            '                    value["id"] = ident',
+            '                claimed = []',
+            '                released = []',
+            '                for group in meta["unique"]:',
+            '                    before = [base.get(field) for field in group]',
+            '                    after = [value.get(field) for field in group]',
+            '                    if before == after:',
+            '                        continue',
+            '                    if all(item is not None for item in before):',
+            '                        released.append(_unique_key(entity, ",".join(group), before))',
+            '                    if any(item is None for item in after):',
+            '                        continue',
+            '                    claim = _unique_key(entity, ",".join(group), after)',
+            '                    args = ["SET", claim, "1", "NX"]',
+            '                    if TTL_MS > 0:',
+            '                        args.extend(["PX", str(TTL_MS)])',
+            '                    if self._call(*args) is None:',
+            '                        for item in claimed:',
+            '                            self._call("DEL", item)',
+            '                        raise ArcodioError("Conflict")',
+            '                    claimed.append(claim)',
+            '                text = json.dumps({"b": value, "h": None}, separators=(",", ":"), ensure_ascii=False)',
+            '                args = ["SET", "msg:" + prefix + ident, text]',
+            '                if TTL_MS > 0:',
+            '                    args.extend(["PX", str(TTL_MS)])',
+            '                self._call(*args)',
+            '                for item in released:',
+            '                    self._call("DEL", item)',
+            '                for field in meta["columns"]:',
+            '                    if field not in value:',
+            '                        value[field] = None',
+            '                updated += 1',
+            '                record = value',
+            '            finally:',
+            '                self._call("EVAL", LUA_UNLOCK, "1", lock_key, token)',
+            '        return {"updated": updated, "record": record}',
+        ])
+            lines.push(line);
+        // B185: the entity pair a kv body reads and writes by name (B182 named the
+        // gap). fetch answers null for a missing id and fills the declared columns
+        // with their defaults and nulls, exactly as the Node adapter does; insert
+        // refuses an unknown entity, a non-object or a missing id as Invalid, and a
+        // taken id or unique tuple as Conflict — the same answers, not a 500.
+        // B187 carried update, B186 remove, B188 incr, B190 find, B191 count and
+        // B193 carried updateWhere last, so the entity family is complete.
+        lines.push('    def fetch(self, entity, id):');
+        lines.push('        meta = TABLES.get(entity)');
+        lines.push('        if meta is None:');
+        lines.push('            raise ArcodioError(\"Invalid\", \"fetch \" + str(entity) + \": unknown entity\")');
+        lines.push('        raw = self.get(meta[\"prefix\"] + str(id))');
+        lines.push('        if raw is None:');
+        lines.push('            return None');
+        lines.push('        if not isinstance(raw, dict):');
+        lines.push('            return raw');
+        lines.push('        value = dict(raw)');
+        lines.push('        for field, fallback in meta[\"defaults\"].items():');
+        lines.push('            if field not in value:');
+        lines.push('                value[field] = fallback');
+        lines.push('        for field in meta[\"columns\"]:');
+        lines.push('            if field not in value:');
+        lines.push('                value[field] = None');
+        lines.push('        return value');
+        lines.push('');
+        lines.push('    def insert(self, entity, record):');
+        lines.push('        meta = TABLES.get(entity)');
+        lines.push('        if meta is None:');
+        lines.push('            raise ArcodioError(\"Invalid\", \"insert \" + str(entity) + \": unknown entity\")');
+        lines.push('        if not isinstance(record, dict):');
+        lines.push('            raise ArcodioError(\"Invalid\", \"insert \" + str(entity) + \": the record must be an object\")');
+        lines.push('        value = dict(record)');
+        lines.push('        for field, fallback in meta[\"defaults\"].items():');
+        lines.push('            if field not in value:');
+        lines.push('                value[field] = fallback');
+        lines.push('        ident = value.get(\"id\")');
+        lines.push('        if ident is None or ident == \"\":');
+        lines.push('            raise ArcodioError(\"Invalid\", \"insert \" + str(entity) + \": missing id\")');
+        lines.push('        key = meta[\"prefix\"] + str(ident)');
+        lines.push('        if self._call(\"EXISTS\", \"msg:\" + key) > 0:');
+        lines.push('            raise ArcodioError(\"Conflict\")');
+        lines.push('        claimed = []');
+        lines.push('        for group in meta[\"unique\"]:');
+        lines.push('            values = [value.get(field) for field in group]');
+        lines.push('            if any(item is None for item in values):');
+        lines.push('                continue');
+        lines.push('            claim = _unique_key(entity, \",\".join(group), values)');
+        lines.push('            args = [\"SET\", claim, \"1\", \"NX\"]');
+        lines.push('            if TTL_MS > 0:');
+        lines.push('                args.extend([\"PX\", str(TTL_MS)])');
+        lines.push('            if self._call(*args) is None:');
+        lines.push('                for item in claimed:');
+        lines.push('                    self._call(\"DEL\", item)');
+        lines.push('                raise ArcodioError(\"Conflict\")');
+        lines.push('            claimed.append(claim)');
+        lines.push('        text = json.dumps({\"b\": value, \"h\": None}, separators=(\",\", \":\"), ensure_ascii=False)');
+        lines.push('        args = [\"SET\", \"msg:\" + key, text]');
+        lines.push('        if TTL_MS > 0:');
+        lines.push('            args.extend([\"PX\", str(TTL_MS)])');
+        lines.push('        self._call(*args)');
+        lines.push('        return value');
+        lines.push('');
+        // B186: remove is the third word of the pair. A missing id answers false,
+        // as the Node adapter does, and the unique claims of the record go with it —
+        // else a sku could never be reused after its record was removed.
+        lines.push('    def remove(self, entity, id):');
+        lines.push('        meta = TABLES.get(entity)');
+        lines.push('        if meta is None:');
+        lines.push('            raise ArcodioError(\"Invalid\", \"remove \" + str(entity) + \": unknown entity\")');
+        lines.push('        key = meta[\"prefix\"] + str(id)');
+        lines.push('        raw = self.get(key)');
+        lines.push('        if raw is None:');
+        lines.push('            return False');
+        lines.push('        self._call(\"DEL\", \"msg:\" + key)');
+        lines.push('        if isinstance(raw, dict):');
+        lines.push('            for group in meta[\"unique\"]:');
+        lines.push('                values = [raw.get(field) for field in group]');
+        lines.push('                if any(item is None for item in values):');
+        lines.push('                    continue');
+        lines.push('                self._call(\"DEL\", _unique_key(entity, \",\".join(group), values))');
+        lines.push('        return True');
+        lines.push('');
+        lines.push('');
+    }
+    if (hasQueue) {
+        lines.push('');
+        lines.push('    def _queue_call(self, *args):');
+        lines.push('        if self.queue is None:');
+        lines.push('            raise RedisError("arcodio: no queue is bound to this service")');
+        lines.push('        return self.queue.call(*args)');
+        lines.push('');
+        lines.push('    def publish(self, topic, message):');
+        lines.push('        # The Node runtime envelope, so a Python publisher feeds a Node or');
+        lines.push('        # Go consumer on the same broker.');
+        lines.push('        text = json.dumps({"payload": message, "attempts": 0}, separators=(",", ":"), ensure_ascii=False)');
+        lines.push('        self._queue_call("RPUSH", QUEUE_PREFIX + topic, text)');
+        lines.push('        return True');
+        lines.push('');
+        lines.push('    def publishLater(self, topic, message, delaySeconds):');
+        lines.push('        if delaySeconds < 0:');
+        lines.push('            raise ValueError("arcodio: publishLater needs a non-negative delay")');
+        lines.push('        text = json.dumps({"payload": message, "attempts": 0}, separators=(",", ":"), ensure_ascii=False)');
+        lines.push('        now = time.time()');
+        lines.push('        due = int(now * 1000) + int(delaySeconds * 1000)');
+        lines.push('        nonce = "%d-%d" % (int(now * 1000000), next(_LATER_SEQ))');
+        // The member is '<nonce>\\n<json>', the Node format: a consumer in any
+        // language strips the nonce at the first newline, not at a space.
+        lines.push('        self._queue_call("ZADD", QUEUE_PREFIX + topic + ":later", str(due), nonce + "\\n" + text)');
+        lines.push('        return True');
+        lines.push('');
+        lines.push('    def _promote(self, topic):');
+        lines.push('        """Move due arcod:q:<topic>:later members into the list, as the Node');
+        lines.push('        runtime does. ZREM is the claim: two replicas polling one topic race');
+        lines.push('        here and only the one that removed the member enqueues it."""');
+        lines.push('        key = QUEUE_PREFIX + topic + ":later"');
+        lines.push('        due = self._queue_call("ZRANGEBYSCORE", key, "-inf", str(int(time.time() * 1000)), "LIMIT", "0", "100") or []');
+        lines.push('        for member in due:');
+        lines.push('            if self._queue_call("ZREM", key, member) > 0:');
+        lines.push('                # The nonce before the newline only keeps sorted-set members');
+        lines.push('                # unique; the message itself follows it.');
+        lines.push('                self._queue_call("RPUSH", QUEUE_PREFIX + topic, member.split("\\n", 1)[-1])');
+        lines.push('        return len(due)');
+        lines.push('');
+        lines.push('    def receive(self, topic):');
+        lines.push('        """One message for a job consumer: promote what is due, then LPOP."""');
+        lines.push('        self._promote(topic)');
+        lines.push('        return self._queue_call("LPOP", QUEUE_PREFIX + topic)');
+        lines.push('');
+        lines.push('    def requeue(self, topic, text):');
+        lines.push('        """Put a failed attempt back at the head of the topic, as Node does."""');
+        lines.push('        self._queue_call("LPUSH", QUEUE_PREFIX + topic, text)');
+        lines.push('        return True');
+        lines.push('');
+        lines.push('    def toDead(self, topic, text):');
+        lines.push('        """Append a message to the dead letter, where dead() reads it."""');
+        lines.push('        self._queue_call("RPUSH", QUEUE_PREFIX + topic + ":dead", text)');
+        lines.push('        return True');
+        lines.push('');
+        lines.push('    def dead(self, topic):');
+        lines.push('        key = QUEUE_PREFIX + topic + ":dead"');
+        lines.push('        count = self._queue_call("LLEN", key)');
+        lines.push('        if not count:');
+        lines.push('            return []');
+        lines.push('        values = self._queue_call("LRANGE", key, "0", str(count - 1)) or []');
+        lines.push('        return [_dead_entry(item) for item in values]');
+        lines.push('');
+        lines.push('    def drop(self, topic, payload):');
+        lines.push('        key = QUEUE_PREFIX + topic + ":dead"');
+        lines.push('        count = self._queue_call("LLEN", key)');
+        lines.push('        if not count:');
+        lines.push('            return False');
+        lines.push('        values = self._queue_call("LRANGE", key, "0", str(count - 1)) or []');
+        lines.push('        for item in values:');
+        lines.push('            if _dead_entry(item)["payload"] == payload:');
+        lines.push('                return self._queue_call("LREM", key, "1", item) > 0');
+        lines.push('        return False');
+    }
+    lines.push('');
+    if (hasQueue) {
+        lines.push('def _dead_entry(item):');
+        lines.push('    """A dead letter line as the contract declares it; a plain string is a');
+        lines.push('    payload with no retry history."""');
+        lines.push('    try:');
+        lines.push('        record = json.loads(item)');
+        lines.push('    except ValueError:');
+        lines.push('        record = None');
+        lines.push('    if isinstance(record, dict) and "payload" in record:');
+        lines.push('        return {"payload": record["payload"], "attempts": record.get("attempts", 0),');
+        lines.push('                "lastError": record.get("lastError") or ""}');
+        lines.push('    return {"payload": item, "attempts": 0, "lastError": ""}');
+        lines.push('');
+        lines.push('');
+    }
+    if (hasRemote) {
+        lines.push('def _query_value(value):');
+        lines.push('    if value is True:');
+        lines.push('        return \"true\"');
+        lines.push('    if value is False:');
+        lines.push('        return \"false\"');
+        lines.push('    if value is None:');
+        lines.push('        return \"null\"');
+        lines.push('    return str(value)');
+        lines.push('');
+        lines.push('');
+        lines.push('def _remote_call(service, op, input, options):');
+        lines.push('    route = REMOTE.get(service + "." + op)');
+        lines.push('    if route is None:');
+        lines.push('        raise RemoteError("remote: unknown operation " + service + "." + op)');
+        lines.push('    base = os.environ.get(route["env"], "").rstrip("/")');
+        lines.push('    if not base:');
+        lines.push('        raise RemoteError("remote: " + service + " is not bound (" + route["env"] + " is empty)")');
+        lines.push('    values = input if isinstance(input, dict) else {}');
+        lines.push('    path = route["path"]');
+        lines.push('    query = []');
+        lines.push('    body = {}');
+        lines.push('    for key, value in values.items():');
+        lines.push('        capture = re.compile(":" + str(key) + "(?![A-Za-z0-9_])")');
+        lines.push('        if capture.search(route["path"]):');
+        lines.push('            path = capture.sub(lambda match, bound=value: quote(str(bound), safe=""), path)');
+        lines.push('        elif route["method"] in ("GET", "DELETE", "HEAD"):');
+        lines.push('            query.append((key, _query_value(value)))');
+        lines.push('        else:');
+        lines.push('            body[key] = value');
+        lines.push('    url = base + path');
+        lines.push('    if query:');
+        lines.push('        url = url + "?" + urlencode(query)');
+        lines.push('    data = None');
+        lines.push('    headers = {}');
+        lines.push('    if route["method"] not in ("GET", "DELETE", "HEAD"):');
+        lines.push('        data = json.dumps(body, separators=(",", ":"), ensure_ascii=False).encode("utf-8")');
+        lines.push('        headers["content-type"] = "application/json"');
+        lines.push('    request = urllib.request.Request(url, data=data, headers=headers, method=route["method"])');
+        lines.push('    try:');
+        lines.push('        with urllib.request.urlopen(request, timeout=REMOTE_TIMEOUT_S) as response:');
+        lines.push('            raw = response.read().decode("utf-8")');
+        lines.push('            status = response.status');
+        lines.push('    except urllib.error.HTTPError as error:');
+        lines.push('        raw = error.read().decode("utf-8", "replace")');
+        lines.push('        try:');
+        lines.push('            rejected = json.loads(raw) if raw else None');
+        lines.push('        except ValueError:');
+        lines.push('            rejected = raw');
+        lines.push('        # B173: a JSON rejection is an answer the caller maps to a declared error;');
+        lines.push('        # only an unreadable body stays a transport failure.');
+        lines.push('        if isinstance(rejected, (dict, list)):');
+        lines.push('            return {"status": error.code, "body": rejected}');
+        lines.push('        raise RemoteError("remote: " + service + "." + op + " failed: " + str(error.code) + " " + raw[:200])');
+        lines.push('    try:');
+        lines.push('        parsed = json.loads(raw) if raw else None');
+        lines.push('    except ValueError:');
+        lines.push('        parsed = raw');
+        lines.push('    return {"status": status, "body": parsed}');
+        lines.push('');
+        lines.push('');
+    }
+    lines.push('def _address(url):');
+    lines.push('    rest = url.split("://", 1)[-1].split("/", 1)[0]');
+    lines.push('    if ":" in rest:');
+    lines.push('        host, port = rest.rsplit(":", 1)');
+    lines.push('    else:');
+    lines.push('        host, port = rest, "6379"');
+    lines.push('    return host, int(port)');
+    lines.push('');
+    lines.push('');
+    lines.push('def connect():');
+    lines.push('    redis = None');
+    lines.push('    url = os.environ.get("KV_URL") or os.environ.get("REDIS_URL")');
+    lines.push('    if url:');
+    lines.push('        redis = Redis(*_address(url))');
+    lines.push('    else:');
+    lines.push('        host = os.environ.get("KV_HOST")');
+    lines.push('        port = os.environ.get("KV_PORT")');
+    lines.push('        if host and port:');
+    lines.push('            redis = Redis(host, int(port))');
+    lines.push('    # B194: the example harness binds KV_DRIVER=memory, the env Node and');
+    lines.push('    # Go already read, so a python kv service runs without redis.');
+    lines.push('    if redis is None and os.environ.get("KV_DRIVER") == "memory":');
+    lines.push('        redis = MemoryStore()');
+    lines.push('    # One redis may carry both stores: the queue falls back to the kv');
+    lines.push('    # address, the Node and Go precedence.');
+    lines.push('    queue = redis');
+    lines.push('    qurl = os.environ.get("QUEUE_REDIS_URL") or os.environ.get("QUEUE_URL")');
+    lines.push('    if qurl:');
+    lines.push('        queue = Redis(*_address(qurl))');
+    lines.push('    return Io(redis, queue)');
+    lines.push('');
+    return lines.join('\n');
+}

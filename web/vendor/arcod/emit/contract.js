@@ -1,4 +1,4 @@
-import { baseType } from '../migrate.js';
+import { baseType, defaultValue } from '../migrate.js';
 // 'post /v1/items' and 'POST /v1/items' are one route: check looks the method
 // up case-insensitively (A070), the runtime compares it uppercased. Emitting
 // the written casing made a lowercase route answer 404 forever, so every
@@ -27,6 +27,33 @@ export function inputKinds(mod, op) {
     }
     return table;
 }
+// A parameter without '?' is required: a request that carries it neither in the
+// path, the query nor the body is a caller mistake, and every runtime names the
+// parameter in a 400 Invalid. Before B167 Node answered 200 with null from a
+// GET that never sent it, while Go answered 400 — one contract, two answers.
+// '?', a declared default and only those make an absent parameter legitimate.
+export function requiredParams(op) {
+    return op.params
+        .filter((param) => param.type.kind !== 'optional' && param.default === undefined)
+        .map((param) => param.name);
+}
+// A non-'?' parameter does not admit null, not even an explicit one: a JSON
+// body carrying 'null' promised a string to the caller and handed the body
+// null. A '?' parameter keeps null as its legitimate absent value.
+export function strictParams(op) {
+    return op.params.filter((param) => param.type.kind !== 'optional').map((param) => param.name);
+}
+export function paramDefaults(mod, op) {
+    const table = {};
+    for (const param of op.params) {
+        if (param.default === undefined)
+            continue;
+        const resolved = defaultValue(mod, param.type, param.default);
+        if (resolved.ok)
+            table[param.name] = { value: resolved.value, kind: baseType(mod, param.type) };
+    }
+    return table;
+}
 export function successOutcomes(op) {
     const declared = op.clauses.find((clause) => clause.kind === 'status');
     if (declared && declared.kind === 'status') {
@@ -51,5 +78,12 @@ export function successStatus(op) {
 export function contractOps(mod, ops) {
     return ops
         .filter((op) => op.kind === 'op')
-        .map((op) => ({ name: op.name, route: parseRoute(op), inputKinds: inputKinds(mod, op) }));
+        .map((op) => ({
+        name: op.name,
+        route: parseRoute(op),
+        inputKinds: inputKinds(mod, op),
+        required: requiredParams(op),
+        strict: strictParams(op),
+        defaults: paramDefaults(mod, op),
+    }));
 }

@@ -17,6 +17,7 @@ export const CAPABILITIES = {
             count: 'count(entity: string, query: { where?: any }) -> int',
             aggregate: 'aggregate(entity: string, query: { field: string, op: string, where?: any }) -> number | null',
             incr: 'incr(entity: string, id: string, field: string, by: number) -> number',
+            counter: 'counter(id: string, by?: number) -> number',
         },
         short: {
             get: 'load(id) -> {b,h}|null',
@@ -35,19 +36,20 @@ export const CAPABILITIES = {
             count: 'count(entity, {where}) -> int',
             aggregate: 'aggregate(entity, {field,op,where}) -> num|null',
             incr: 'incr(entity, id, field, by) -> num',
+            counter: 'counter(id, by?) -> num',
         },
-        notes: 'has tells whether the message still exists; seen tells whether it was already consumed. takeIf deletes only when the stored value equals expected. update(entity, id, patch, { if: { version: 3 } }) writes only while the stored record still holds the named values and answers Conflict (409) otherwise; without the fourth argument it is the unconditional read-modify-write. updateWhere is the same guard with arithmetic steps and a count instead of a 409. incr(entity, id, field, by) adds to one numeric field in a single store step, so two racing writers never lose a step; a missing record is NotFound and a non-numeric field or step is Invalid.',
+        notes: 'counter is one bare integer at the raw key, not a record: a single INCRBY — the key io.KV.Incr moves in Go and io.counter moves in Python, so two languages number one resource (B174). has tells whether the message still exists; seen tells whether it was already consumed. takeIf deletes only when the stored value equals expected. update(entity, id, patch, { if: { version: 3 } }) writes only while the stored record still holds the named values and answers Conflict (409) otherwise; without the fourth argument it is the unconditional read-modify-write. updateWhere is the same guard with arithmetic steps and a count instead of a 409. incr(entity, id, field, by) adds to one numeric field in a single store step, so two racing writers never lose a step; a missing record is NotFound and a non-numeric field or step is Invalid.',
     },
     identity: {
         effects: {
-            actor: 'actor() -> { id: string, name: string, admin: boolean } | null',
-            users: 'users() -> list<{ id: string, name: string }>',
+            actor: 'actor() -> { id: string, name: string, email: string, admin: boolean } | null',
+            users: 'users() -> list<{ id: string, name: string, email: string }>',
         },
         short: {
-            actor: 'actor() -> {id,name,admin}|null',
-            users: 'users() -> list<{id,name}>',
+            actor: 'actor() -> {id,name,email,admin}|null',
+            users: 'users() -> list<{id,name,email}>',
         },
-        notes: 'Tokens are verified against the provider JWKS; roles come from the token.',
+        notes: 'Tokens are verified against the provider JWKS; roles and email come from the token. email is what the provider asserted, so a service can write to the signed-in user without trusting a body field; it is an empty string when the token carries no address.',
     },
     blob: {
         effects: {

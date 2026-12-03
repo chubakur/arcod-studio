@@ -1,7 +1,8 @@
-import { createHash } from './shim/crypto.js?v=7d276bcb';
-import { MYSQL } from './dialects.js?v=7d276bcb';
-import { storageUse } from './capabilities.js?v=7d276bcb';
-import { canonicalInstant, isIsoInstant } from './instant.js?v=7d276bcb';
+import { createHash } from './shim/crypto.js?v=7f8cb81d';
+import { MYSQL } from './dialects.js?v=7f8cb81d';
+import { storageUse } from './capabilities.js?v=7f8cb81d';
+import { lengthBoundsOf } from './constraints.js?v=7f8cb81d';
+import { canonicalInstant, isIsoInstant } from './instant.js?v=7f8cb81d';
 const BUILTINS = new Set([
     'string', 'bytes', 'int', 'float', 'number', 'bool', 'boolean', 'uuid',
     'json', 'datetime', 'decimal', 'list', 'map', 'void', 'null',
@@ -31,16 +32,29 @@ export function baseType(mod, type, depth = 0) {
             return 'json';
     }
 }
+// The parser has no negative-number token: `-1` is a unary minus over the
+// literal 1. A negated number is still one static value that every runtime
+// compiles in, so it resolves like the literal it is. Anything else under the
+// minus, or any other expression, has no static value.
+export function literalValue(expr) {
+    if (expr.kind === 'literal')
+        return expr.value;
+    if (expr.kind === 'unary' && expr.op === '-' && expr.operand.kind === 'literal'
+        && typeof expr.operand.value === 'number') {
+        return -expr.operand.value;
+    }
+    return undefined;
+}
 // A field default is a static scalar. The DDL, the runtime insert and the
 // OpenAPI schema all read the same resolved value, so one declaration cannot
 // mean different things in different layers. check() rejects anything that is
 // not a literal of the field's type (A059) before an emitter ever sees it.
 export function defaultValue(mod, type, expr) {
-    if (expr.kind !== 'literal')
+    const value = literalValue(expr);
+    if (value === undefined)
         return { ok: false, reason: 'default must be a literal' };
     const optional = type.kind === 'optional';
     const base = baseType(mod, type);
-    const value = expr.value;
     if (value === null) {
         return optional ? { ok: true, value: null } : { ok: false, reason: 'default null needs an optional field' };
     }
@@ -130,7 +144,9 @@ export function recordColumns(mod, decl, uniques, dialect = MYSQL) {
             base,
             nullable: field.type.kind === 'optional',
             unique,
-            sql: dialect.type(base, unique),
+            // The spec's own length bound is the column width: an entity field
+            // typed Slug(max: 40) becomes VARCHAR(40), not TEXT.
+            sql: dialect.type(base, unique, lengthBoundsOf(mod, field.type).max),
             default: fieldDefault(mod, field),
         };
     });
@@ -138,7 +154,7 @@ export function recordColumns(mod, decl, uniques, dialect = MYSQL) {
 function columnDef(mod, field, unique, dialect) {
     const optional = field.type.kind === 'optional';
     const base = baseType(mod, field.type);
-    let def = dialect.quote(field.name) + ' ' + dialect.type(base, unique);
+    let def = dialect.quote(field.name) + ' ' + dialect.type(base, unique, lengthBoundsOf(mod, field.type).max);
     if (!optional)
         def += ' NOT NULL';
     const resolved = field.default ? defaultValue(mod, field.type, field.default) : null;
@@ -219,6 +235,11 @@ export function entitiesFromBodies(bodies, declared) {
                 names.delete(name);
         }
     return names.size > 0 ? [...names].sort() : null;
+}
+// The stores that speak SQL. A kv store lives in redis, so a changelog
+// written for it is SQL nothing ever applies (B141, issue #75).
+export function storesSql(svc) {
+    return svc.uses.some((use) => use.capability === 'sql' || use.capability.endsWith('.sql'));
 }
 export function migrationPlan(mod, svc, options = {}) {
     const dialect = options.dialect ?? MYSQL;

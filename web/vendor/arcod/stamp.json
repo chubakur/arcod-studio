@@ -1,7 +1,7 @@
 {
-  "builtAt": "2026-11-30T14:30:18.655Z",
+  "builtAt": "2026-12-03T06:54:17.434Z",
   "source": "/Users/chubakur/projects/arcod",
-  "modules": 36,
+  "modules": 39,
   "entries": [
     "parser.js",
     "check.js",

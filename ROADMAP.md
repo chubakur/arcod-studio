@@ -151,6 +151,29 @@ refusal is right and the answer was unusable: a stack trace instead of a list.
 - a name the caller was not given is ignored: the list comes from the refusal,
   not from the request.
 
+## E14 · Examples are part of the spec — `done`
+
+They were the invisible half. A service's `examples { }` did not appear on the
+canvas at all, and the only way to meet them was to delete an operation and be
+refused for one of them — no list, no names, no way to make your own.
+
+- an example is a node in its service's lane, wired to every operation it calls;
+  the wire is its own quiet class, because a test relation is not deploy flow;
+- a rename touches the name token; `then` is editable as one range **only** when
+  the example asserts exactly one expression, and it is read from the `then`
+  block — the compiler's expression `Loc` stops at the first primary
+  (`page.items[0].id == task` comes back as `page`);
+- `delete example` cuts the block and one blank line, so add-then-delete restores
+  the file byte for byte;
+- `+ add example` names it and optionally calls one operation, filling arguments
+  only with values the tool can honestly invent (`""`, `0`, `false`, `null`).
+  A record or a domain type is refused with the parameter's name: inventing a
+  value there would be inventing the spec.
+
+Verified: 126 unit tests, 124 e2e checks (add → edit → rename → delete leaves the
+file byte for byte), the panel driven in a browser (add `ui_probe`, edit the
+assertion, delete it, selection back on the service, 0 exceptions).
+
 ---
 
 ## Out of scope, on purpose

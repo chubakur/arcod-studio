@@ -10,7 +10,7 @@ const BUILTIN_TYPES = new Set([
 ]);
 
 const KIND_RANK = {
-  ui: 0, service: 1, op: 2, job: 2, saga: 2, workflow: 2, step: 3,
+  ui: 0, service: 1, op: 2, job: 2, saga: 2, workflow: 2, step: 3, example: 3,
   capability: 4, provider: 5, type: 6,
 };
 
@@ -240,6 +240,29 @@ export function buildGraph(ast, opts = {}) {
       });
     }
 
+    // The service's own tests. They were the invisible half of a spec: the gate
+    // refuses a delete because of them, and the canvas showed none of them.
+    for (const example of svc.examples ?? []) {
+      const calls = calledNames(example);
+      addNode({
+        id: `example:${svc.name}.${example.name}`,
+        kind: 'example',
+        label: example.name,
+        sub: 'example · ' + (calls.size ? calls.size + (calls.size === 1 ? ' call' : ' calls') : 'no calls'),
+        group: gid,
+        loc: example.loc,
+        details: {
+          steps: (example.when ?? []).length,
+          assertions: (example.then ?? []).length,
+          given: (example.given ?? []).length,
+          calls: [...calls],
+          // The assertion is shown and edited only when there is exactly one:
+          // with two statements "the assertion" is not a single range.
+          then: (example.then ?? []).length === 1 ? sourceText(example.then[0].expr ?? example.then[0]) : null,
+        },
+      });
+    }
+
     for (const saga of svc.sagas ?? []) {
       const sid = `saga:${svc.name}.${saga.name}`;
       addNode({ id: sid, kind: 'saga', label: saga.name, sub: 'saga', group: gid, loc: saga.loc });
@@ -261,6 +284,17 @@ export function buildGraph(ast, opts = {}) {
 
     // ---- edges, now that the whole service exists
     for (const use of svc.uses ?? []) addEdge(gid, aliasCap.get(use.alias), 'uses', use.alias);
+
+    // An example reaches the operations it calls, not the other way round: the
+    // arrow is "this test exercises that", which is why it points at the op.
+    for (const example of svc.examples ?? []) {
+      const from = `example:${svc.name}.${example.name}`;
+      for (const name of calledNames(example)) {
+        const opId = `op:${svc.name}.${name}`;
+        const jobId = `job:${svc.name}.${name}`;
+        addEdge(from, nodes.has(opId) ? opId : nodes.has(jobId) ? jobId : null, 'example', 'calls');
+      }
+    }
 
     for (const info of members) {
       for (const effect of info.effects) {
@@ -497,6 +531,22 @@ function onErrorRows(member) {
 function singleClause(member, kind) {
   const found = (member.clauses ?? []).filter((c) => c.kind === kind);
   return found.length === 1 ? exprText(found[0].expr) : null;
+}
+
+// Which names an example invokes, read from the tree: a call whose callee is a
+// name. A local with the same name is not a call, so it is not a use.
+function calledNames(node, acc = new Set()) {
+  if (!node || typeof node !== 'object') return acc;
+  if (Array.isArray(node)) {
+    for (const entry of node) calledNames(entry, acc);
+    return acc;
+  }
+  if (node.kind === 'call' && node.callee?.kind === 'ident' && node.callee.name) acc.add(node.callee.name);
+  for (const [key, value] of Object.entries(node)) {
+    if (key === 'loc' || key === 'kind') continue;
+    calledNames(value, acc);
+  }
+  return acc;
 }
 
 function typeText(type) {

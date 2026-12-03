@@ -405,6 +405,231 @@ export function examplesCalling(service, opName) {
   return (service?.examples ?? []).filter((example) => callsOperation(example, opName));
 }
 
+// ---------------------------------------------------------------- examples
+// An example is statements, not fields: `when { }` holds the steps, `then { }`
+// the assertion. What the canvas may splice is exactly what is one range — the
+// name token, the block itself, and the body of `then` when it holds one
+// statement. A two-statement `then` is not "the assertion", so it stays
+// read-only instead of quietly losing a line.
+
+const EXAMPLE_NAME = /^[A-Za-z_][A-Za-z0-9_]*$/;
+
+// Brace matching that skips strings and // comments, because a route or a clause
+// can contain either.
+function matchingBrace(source, open, limit) {
+  let depth = 0;
+  for (let i = open; i < limit; i += 1) {
+    const char = source[i];
+    if (char === '"') {
+      i += 1;
+      while (i < limit && source[i] !== '"') {
+        if (source[i] === '\\') i += 1;
+        i += 1;
+      }
+      continue;
+    }
+    if (char === '/' && source[i + 1] === '/') {
+      const newline = source.indexOf('\n', i);
+      if (newline === -1) break;
+      i = newline;
+      continue;
+    }
+    if (char === '{') depth += 1;
+    else if (char === '}') {
+      depth -= 1;
+      if (depth === 0) return i;
+    }
+  }
+  return -1;
+}
+
+export function exampleNameRange(source, example) {
+  if (!example?.loc || example.loc.offset == null) throw new Error('the example carries no source offsets');
+  const lineStart = source.lastIndexOf('\n', example.loc.offset) + 1;
+  const head = source.slice(lineStart, Math.min(example.loc.end, lineStart + 200));
+  const match = /^[ \t]*example[ \t]+([A-Za-z_][A-Za-z0-9_]*)/.exec(head);
+  if (!match) throw new Error('cannot find the example name in the source');
+  const offset = lineStart + match.index + match[0].length - match[1].length;
+  return { offset, end: offset + match[1].length, name: match[1] };
+}
+
+export function renameExample(source, example, newName) {
+  const name = String(newName ?? '').trim();
+  if (!EXAMPLE_NAME.test(name)) throw new Error('example name must be an identifier: ping_ok, rejectsEmpty');
+  const range = exampleNameRange(source, example);
+  if (range.name === name) return { changed: false, text: source, to: name, from: range.name };
+  return {
+    changed: true,
+    text: source.slice(0, range.offset) + name + source.slice(range.end),
+    to: name,
+    from: range.name,
+  };
+}
+
+export function deleteExample(source, example) {
+  if (!example?.loc || example.loc.offset == null) throw new Error('the example carries no source offsets');
+  return deleteBlock(source, example.loc);
+}
+
+// The inner text of `then { ... }`, trimmed of the whitespace that belongs to
+// the block. The compiler's own Loc for a binary expression stops at the first
+// primary (measured: `page.items[0].id == task` comes back as `page`), so the
+// range is taken from the block, not from the expression node.
+export function thenBody(source, example) {
+  if (!example?.loc || example.loc.offset == null) throw new Error('the example carries no source offsets');
+  const slice = source.slice(example.loc.offset, example.loc.end);
+  const match = /(^|[\s])then[ \t]*\{/.exec(slice);
+  if (!match) throw new Error('this example has no then block');
+  const open = example.loc.offset + match.index + match[0].length - 1;
+  const close = matchingBrace(source, open, example.loc.end);
+  if (close === -1) throw new Error('cannot find the end of the then block');
+  const inner = source.slice(open + 1, close);
+  const lead = /^\s*/.exec(inner)[0].length;
+  const trail = /\s*$/.exec(inner)[0].length;
+  const offset = open + 1 + lead;
+  const end = Math.max(offset, close - trail);
+  return { offset, end, text: source.slice(offset, end), open, close };
+}
+
+export function setExampleThen(source, example, expression) {
+  const entries = example.then ?? [];
+  if (entries.length !== 1) {
+    throw new Error(
+      'this example has ' +
+        entries.length +
+        ' assertions in then — which one should change? edit the body in your editor',
+    );
+  }
+  const next = String(expression ?? '').trim();
+  if (!next) throw new Error('an assertion cannot be empty');
+  if (next.includes('\n')) throw new Error('an assertion is one line');
+  const body = thenBody(source, example);
+  if (body.text === next) return { changed: false, text: source, before: body.text, after: next };
+  return {
+    changed: true,
+    text: source.slice(0, body.offset) + next + source.slice(body.end),
+    before: body.text,
+    after: next,
+  };
+}
+
+// A value the canvas can honestly invent for a parameter. Anything else — a
+// record, an enum, a domain type — is a value the tool does not know, and making
+// one up would be inventing the spec rather than editing it.
+function defaultArgument(type) {
+  if (!type) return null;
+  if (type.kind === 'optional') return 'null';
+  if (type.kind !== 'named') return null;
+  switch (type.name) {
+    case 'string':
+      return '""';
+    case 'int':
+    case 'number':
+    case 'float':
+    case 'decimal':
+      return '0';
+    case 'bool':
+      return 'false';
+    default:
+      return null;
+  }
+}
+
+export function addExample(source, service, { name, op } = {}) {
+  const exampleName = String(name ?? '').trim();
+  if (!EXAMPLE_NAME.test(exampleName)) throw new Error('example name must be an identifier: ping_ok, rejectsEmpty');
+  const existing = (service.examples ?? []).map((example) => example.name);
+  if (existing.includes(exampleName)) throw new Error('the service already has an example named ' + exampleName);
+
+  let callLine = null;
+  if (op) {
+    const member = (service.contract ?? []).find((m) => m.name === op);
+    if (!member) throw new Error('no operation named ' + op + ' in ' + service.name);
+    const args = [];
+    for (const param of member.params ?? []) {
+      const value = defaultArgument(param.type);
+      if (value == null) {
+        throw new Error(
+          'the canvas will not invent a value for ' +
+            param.name +
+            ': ' +
+            (param.type?.name ?? param.type?.kind ?? '?') +
+            ' — create the example empty and write the call yourself',
+        );
+      }
+      args.push(value);
+    }
+    const call = member.name + '(' + args.join(', ') + ')';
+    const returns = member.returns;
+    const voidish = !returns || (returns.kind === 'named' && (returns.name === 'void' || returns.name === 'null'));
+    callLine = voidish ? call : 'let result = ' + call;
+  }
+
+  const block = findBlock(source, service, 'examples');
+  const sibling = (service.examples ?? [])[0];
+  const indent = sibling
+    ? (() => {
+        const lineStart = source.lastIndexOf('\n', sibling.loc.offset) + 1;
+        return /^[ \t]*/.exec(source.slice(lineStart, lineStart + 64))[0];
+      })()
+    : null;
+
+  const body = [
+    'example ' + exampleName + ' {',
+    '  when {',
+    callLine ? '    ' + callLine : null,
+    '  }',
+    '  then {',
+    '    true',
+    '  }',
+    '}',
+  ].filter((line) => line !== null);
+
+  if (block) {
+    const inner = indent ?? (() => {
+      const lineStart = source.lastIndexOf('\n', block.open) + 1;
+      return /^[ \t]*/.exec(source.slice(lineStart, lineStart + 64))[0] + '  ';
+    })();
+    const lines = body.map((line) => inner + line);
+    return addLinesBeforeClose(source, block, lines.join('\n'), service.name + '.' + exampleName);
+  }
+
+  const contract = findBlock(source, service, 'contract');
+  if (!contract) throw new Error('this service has neither an examples block nor a contract to put one next to');
+  const serviceLine = source.lastIndexOf('\n', contract.open) + 1;
+  const serviceIndent = /^[ \t]*/.exec(source.slice(serviceLine, serviceLine + 64))[0];
+  const inner = serviceIndent + '  ';
+  const lines = body.map((line) => inner + line);
+  // The new block sits at the same indentation as the contract it follows.
+  const text = [serviceIndent + 'examples {', ...lines, serviceIndent + '}'].join('\n');
+  // After the contract block, not before its closing brace: the line that ends
+  // is the one with the brace on it.
+  const contractLine = source.indexOf('\n', contract.close);
+  const insertAt = contractLine === -1 ? source.length : contractLine + 1;
+  const before = source.slice(0, insertAt);
+  const separator = before.endsWith('\n\n') ? '' : '\n';
+  // The blank line that used to separate the contract from the service brace
+  // now separates it from the new block — it is moved, not duplicated.
+  let rest = source.slice(insertAt);
+  if (rest.startsWith('\n')) rest = rest.slice(1);
+  return {
+    text: before + separator + text + '\n' + rest,
+    added: 'example:' + service.name + '.' + exampleName,
+  };
+}
+
+// The same insert as an operation: whole lines before the block's closing brace,
+// with one blank line of separation and never two.
+function addLinesBeforeClose(source, block, text, added) {
+  const closeLineStart = source.lastIndexOf('\n', block.close) + 1;
+  const before = source.slice(0, closeLineStart);
+  const separator = before.endsWith('\n\n') ? '' : '\n';
+  return {
+    text: before + separator + text + '\n' + source.slice(closeLineStart),
+    added: 'example:' + added,
+  };
+}
+
 // ------------------------------------------------------- types and workflows
 // Both are whole declarations rather than one range, so both are inserts at a
 // place the module already established: after the last type, after the last

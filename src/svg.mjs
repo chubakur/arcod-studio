@@ -12,6 +12,7 @@ const KIND_COLOR = {
   provider: '#a3e635',
   external: '#8b93a7',
   ui: '#ffb02e',
+  example: '#d4a373',
   type: '#6b7280',
 };
 
@@ -25,6 +26,7 @@ const EDGE_COLOR = {
   compensate: '#ff8ab3',
   needs: '#9aa4b2',
   'ui-uses': '#ffb02e',
+  example: '#d4a373',
   type: '#6b7280',
 };
 
@@ -39,6 +41,7 @@ const KIND_LABEL = {
   provider: 'provider',
   external: 'external',
   ui: 'ui',
+  example: 'example',
   type: 'type',
 };
 
@@ -58,6 +61,8 @@ export const EDGE_STYLE = {
   effect: { width: 0.9, opacity: 0.32, dash: '2 4' },
   type: { width: 0.8, opacity: 0.2, dash: '1 6' },
   compensate: { width: 1.6, opacity: 0.85, dash: '6 4' },
+  // A test relation, not a deploy step: drawn, but never at flow weight.
+  example: { width: 1, opacity: 0.42, dash: '3 5' },
 };
 
 const FLOW_STYLE = { width: 1.6, opacity: 0.85, dash: null };

@@ -179,6 +179,27 @@ old bytes are back, and the diagnostic is shown in the row that caused it.
 Try `arcod check` on a deleted-but-referenced operation: `A081: example
 create_then_move: create is not an operation of TaskBoard`, file untouched.
 
+An **example** is a declaration on the canvas too — a node in the service's lane,
+wired to every operation it calls. That wire is a test relation, not deploy flow,
+so it is drawn dotted and quieter than a real call. The panel edits what is one
+range and says so when a range is not one thing:
+
+- `then` is editable when the example asserts exactly one expression. With two
+  statements, "the assertion" is not a single range, so the row is read-only and
+  says why instead of quietly dropping the other line. The range comes from the
+  `then { }` block, not from the compiler's expression `Loc` — measured, a
+  binary expression's loc stops at its first primary (`page.items[0].id == task`
+  comes back as `page`).
+- the name renames like any other declaration: the token, nothing else.
+- `delete example` cuts the block and the blank line around it, so add-then-delete
+  restores the file byte for byte.
+- `+ add example` on the service panel names it and optionally calls one of the
+  service's operations. Arguments are filled from the parameter types it can
+  honestly invent (`string`, `int`, `bool`, anything optional as `null`); for a
+  record or a domain type it refuses and says so — inventing a value would be
+  inventing the spec. An empty example (`when { }` with `then { true }`) is
+  always available and always compiles.
+
 Renaming an operation rewrites the declaration **and every reference to it** in
 one transaction: saga and workflow steps (`call: mark`, `compensate: mark`) and
 the service's own examples (`let m = mark(...)`). References are collected as
@@ -322,13 +343,14 @@ source of truth, which is exactly what this tool exists to avoid.
 | job            | `job` in the contract                          |
 | saga, step     | `saga` block, its steps and compensations       |
 | workflow, step | `workflow` block and its `needs` graph      |
+| example        | `example` in the service's `examples { }`      |
 | capability     | `uses alias: kv` inside a service              |
 | provider       | `bind alias -> redis(...)` in an environment   |
 | ui             | `ui` block and the ops it uses                 |
 | type           | declared types referenced by op params/results  |
 
 Edges are `uses`, `bind`, `effect`, `runs`, `seq`, `calls`, `compensate`,
-`needs`, `ui-uses` and `type`. Flow edges are drawn solid and stronger, reference
+`needs`, `ui-uses`, `example` and `type`. Flow edges are drawn solid and stronger, reference
 edges thin and dotted, and the `Refs` layer decides which of the two you see;
 within a layer each class has its own weight (see *Density* above). Back edges — a compensation, a step
 calling an earlier op — are routed under the boxes on purpose: in arcod an edge

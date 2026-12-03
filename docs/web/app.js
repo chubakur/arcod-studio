@@ -2,12 +2,12 @@
 // Nothing here writes to the spec: the canvas is rebuilt from the compiler's AST
 // on every run, so the text stays the only source of truth.
 
-import { renderSvg, colorFor, edgeColor, kindLabel } from '../src/svg.mjs?v=7d276bcb';
-import { layoutGraph } from '../src/layout.mjs?v=7d276bcb';
-import { neighbourhood } from '../src/graph.mjs?v=7d276bcb';
-import { createBackend } from './backend.js?v=7d276bcb';
-import { buildHash, decodeSpec, encodeSpec, readHash } from './share.js?v=7d276bcb';
-import { fieldValue, validateValue } from '../src/edit.mjs?v=7d276bcb';
+import { renderSvg, colorFor, edgeColor, kindLabel } from '../src/svg.mjs?v=7f8cb81d';
+import { layoutGraph } from '../src/layout.mjs?v=7f8cb81d';
+import { neighbourhood } from '../src/graph.mjs?v=7f8cb81d';
+import { createBackend } from './backend.js?v=7f8cb81d';
+import { buildHash, decodeSpec, encodeSpec, readHash } from './share.js?v=7f8cb81d';
+import { fieldValue, validateValue } from '../src/edit.mjs?v=7f8cb81d';
 import {
   clausePreview,
   effectChoices,
@@ -18,7 +18,7 @@ import {
   tokenControl,
   typeChoices,
   typeControl,
-} from './fields.js?v=7d276bcb';
+} from './fields.js?v=7f8cb81d';
 
 const state = {
   data: null,
@@ -707,7 +707,7 @@ function applyFocus() {
 // fainter — so a click on a kind takes that column out of the picture.
 function legend() {
   const kinds = [...new Set(state.graph.nodes.map((n) => n.kind))];
-  const order = ['service', 'op', 'job', 'saga', 'workflow', 'step', 'capability', 'provider', 'ui', 'type'];
+  const order = ['service', 'op', 'job', 'saga', 'workflow', 'step', 'example', 'capability', 'provider', 'ui', 'type'];
   kinds.sort((a, b) => order.indexOf(a) - order.indexOf(b));
   const box = $('#legend');
   box.innerHTML = kinds
@@ -859,6 +859,10 @@ function renderAside(node) {
   if (details.auth) rows.push(['auth', 'required']);
   if (details.returns && !editableNode) rows.push(['returns', details.returns]);
   if (details.call) rows.push(['calls', details.call]);
+  if (details.steps != null) rows.push(['when', details.steps + (details.steps === 1 ? ' step' : ' steps')]);
+  if (details.assertions != null) {
+    rows.push(['then', details.assertions + (details.assertions === 1 ? ' assertion' : ' assertions')]);
+  }
   if (details.needs && details.needs.length) rows.push(['needs', details.needs.join(', ')]);
   if (details.onFail) rows.push(['on fail', details.onFail]);
   if (details.trigger) rows.push(['trigger', details.trigger]);
@@ -881,6 +885,7 @@ function renderAside(node) {
 
   const listRows = [];
   if (details.params && details.params.length) listRows.push(['params', chips(details.params)]);
+  if (details.calls && details.calls.length) listRows.push(['calls', chips(details.calls)]);
   if (details.uses && details.uses.length) listRows.push(['uses', chips(details.uses)]);
   if (!editableNode && details.effects && details.effects.length) listRows.push(['effects', chips(details.effects)]);
   if (!editableNode && details.errors && details.errors.length) listRows.push(['errors', chips(details.errors)]);
@@ -922,7 +927,16 @@ function renderAside(node) {
   if (node.kind === 'service' || node.kind === 'type') {
     aside.appendChild(section('rename · checked by arcod', [renameRow(node, details)]));
   }
+  // An example is a declaration with one editable range — its assertion — and a
+  // name that is a reference from nowhere, so the rename is the plain one.
+  if (node.kind === 'example') {
+    aside.appendChild(section('rename · checked by arcod', [renameRow(node, details)]));
+    aside.appendChild(exampleThenSection(node, details));
+    aside.appendChild(deleteExampleSection(node));
+  }
   if (node.kind === 'service') aside.appendChild(addOperationSection(node));
+  if (node.kind === 'service') aside.appendChild(examplesSection(node));
+  if (node.kind === 'service') aside.appendChild(addExampleSection(node));
   if (node.kind === 'service' && details.rules && details.rules.length) aside.appendChild(rulesSection(node));
   if (node.kind === 'service') aside.appendChild(addRuleSection(node));
   if (node.kind === 'type') aside.appendChild(typeSection(node));
@@ -2055,6 +2069,299 @@ function offerCascade(wrap, note, node, blocked) {
     }
   });
   wrap.appendChild(button);
+}
+
+// The assertion is the one range of an example that is a single expression.
+// `when { }` is a statement list — changing one step means choosing which step,
+// so it stays in the text editor and the panel says so instead of guessing.
+function exampleThenSection(node, details) {
+  const box = document.createElement('section');
+  const heading = document.createElement('h3');
+  heading.textContent = 'edit · checked by arcod';
+  box.appendChild(heading);
+
+  if (typeof details.then !== 'string') {
+    const note = document.createElement('div');
+    note.className = 'note';
+    note.textContent =
+      details.assertions === 1
+        ? 'the then block could not be read from here — edit it in your editor'
+        : 'this example asserts ' + details.assertions + ' things — which one is "the assertion"? edit then in your editor';
+    box.appendChild(note);
+    return box;
+  }
+
+  const wrap = document.createElement('div');
+  wrap.className = 'edit-wrap';
+  wrap.dataset.field = 'then';
+  const row = document.createElement('div');
+  row.className = 'row edit';
+  const key = document.createElement('span');
+  key.className = 'k';
+  key.textContent = 'then';
+  const value = document.createElement('span');
+  value.className = 'v';
+  const input = document.createElement('input');
+  input.value = details.then;
+  input.spellcheck = false;
+  input.setAttribute('aria-label', 'example assertion');
+  const save = document.createElement('button');
+  save.className = 'save';
+  save.type = 'button';
+  save.textContent = 'save';
+  save.disabled = true;
+  value.appendChild(input);
+  value.appendChild(save);
+  row.appendChild(key);
+  row.appendChild(value);
+  wrap.appendChild(row);
+  const note = document.createElement('div');
+  note.className = 'note';
+  wrap.appendChild(note);
+
+  input.addEventListener('input', () => {
+    const next = input.value.trim();
+    save.disabled = next === '' || next === details.then.trim();
+  });
+  input.addEventListener('keydown', (event) => {
+    if (event.key === 'Enter' && !save.disabled) {
+      event.preventDefault();
+      commit();
+    } else if (event.key === 'Escape') {
+      input.value = details.then;
+      save.disabled = true;
+    }
+  });
+  save.addEventListener('click', commit);
+
+  async function commit() {
+    if (save.disabled) return;
+    save.disabled = true;
+    input.disabled = true;
+    note.textContent = 'arcod check…';
+    note.className = 'note pending';
+    try {
+      const body = await state.backend.editExample({
+        nodeId: node.id,
+        value: input.value.trim(),
+        env: state.data.env,
+      });
+      if (!body.ok) {
+        input.disabled = false;
+        save.disabled = false;
+        note.textContent = body.error || 'edit rejected';
+        note.className = 'note bad';
+        return;
+      }
+      applyPayload(body.payload);
+      select(node.id, { scroll: false });
+      const fresh = document.querySelector('.edit-wrap[data-field="then"] .note');
+      if (fresh) {
+        fresh.textContent = body.changed ? 'saved · ' + changeText(body.before, body.after) : 'unchanged';
+        fresh.className = 'note good';
+      }
+    } catch (error) {
+      input.disabled = false;
+      save.disabled = false;
+      note.textContent = 'cannot reach the server: ' + error.message;
+      note.className = 'note bad';
+    }
+  }
+
+  box.appendChild(wrap);
+  return box;
+}
+
+function deleteExampleSection(node) {
+  const box = document.createElement('section');
+  const heading = document.createElement('h3');
+  heading.textContent = 'remove';
+  box.appendChild(heading);
+
+  const wrap = document.createElement('div');
+  wrap.className = 'add-form';
+  const button = document.createElement('button');
+  button.className = 'save';
+  button.type = 'button';
+  button.textContent = 'delete example';
+  const note = document.createElement('span');
+  note.className = 'note';
+  wrap.appendChild(button);
+  wrap.appendChild(note);
+
+  let armed = false;
+  let timer = null;
+  const disarm = () => {
+    armed = false;
+    button.textContent = 'delete example';
+    button.classList.remove('danger');
+  };
+
+  button.addEventListener('click', async () => {
+    if (!armed) {
+      armed = true;
+      button.textContent = 'click again to delete';
+      button.classList.add('danger');
+      timer = setTimeout(disarm, 4000);
+      return;
+    }
+    clearTimeout(timer);
+    disarm();
+    button.disabled = true;
+    note.textContent = 'arcod check…';
+    note.className = 'note pending';
+    const serviceId = node.id.replace(/^example:([^.]+)\..*$/, 'svc:$1');
+    try {
+      const body = await state.backend.deleteExample({ nodeId: node.id, env: state.data.env });
+      if (!body.ok) {
+        note.textContent = body.error || 'rejected';
+        note.className = 'note bad';
+        return;
+      }
+      applyPayload(body.payload);
+      if (state.nodeEls.has(serviceId)) select(serviceId, { scroll: false });
+      else clearSelection();
+    } catch (error) {
+      note.textContent = 'cannot reach the server: ' + error.message;
+      note.className = 'note bad';
+    } finally {
+      button.disabled = false;
+    }
+  });
+
+  box.appendChild(wrap);
+  return box;
+}
+
+// Examples belong to the service, so the list lives on the service panel: the
+// tests of a service are part of reading it, not a separate screen.
+function examplesSection(node) {
+  const box = document.createElement('section');
+  const heading = document.createElement('h3');
+  const mine = state.graph.nodes.filter((n) => n.kind === 'example' && n.group === node.id);
+  heading.textContent = 'examples · ' + mine.length;
+  box.appendChild(heading);
+  if (mine.length === 0) {
+    const note = document.createElement('div');
+    note.className = 'note';
+    note.textContent = 'none yet — the compiler template makes a spec with none, and nothing breaks until you add one';
+    box.appendChild(note);
+    return box;
+  }
+  for (const example of mine) {
+    const button = document.createElement('button');
+    button.className = 'link';
+    button.innerHTML =
+      '<span class="dot" style="background:' +
+      colorFor(example) +
+      '"></span><span>' +
+      escape(example.label) +
+      '</span><span class="tag">' +
+      escape(example.sub || 'example') +
+      '</span>';
+    button.addEventListener('click', () => select(example.id));
+    box.appendChild(button);
+  }
+  return box;
+}
+
+function addExampleSection(node) {
+  const box = document.createElement('section');
+  const heading = document.createElement('h3');
+  heading.textContent = 'add example';
+  box.appendChild(heading);
+
+  const wrap = document.createElement('div');
+  wrap.className = 'add-form';
+
+  const nameRow = document.createElement('div');
+  nameRow.className = 'row edit';
+  const nameKey = document.createElement('span');
+  nameKey.className = 'k';
+  nameKey.textContent = 'name';
+  const nameValue = document.createElement('span');
+  nameValue.className = 'v';
+  const nameInput = document.createElement('input');
+  nameInput.placeholder = 'rejects_empty_title';
+  nameInput.spellcheck = false;
+  nameInput.setAttribute('aria-label', 'new example name');
+  nameValue.appendChild(nameInput);
+  nameRow.appendChild(nameKey);
+  nameRow.appendChild(nameValue);
+  wrap.appendChild(nameRow);
+
+  const callRow = document.createElement('div');
+  callRow.className = 'row edit';
+  const callKey = document.createElement('span');
+  callKey.className = 'k';
+  callKey.textContent = 'call';
+  const callValue = document.createElement('span');
+  callValue.className = 'v';
+  const callSelect = document.createElement('select');
+  callSelect.setAttribute('aria-label', 'operation the new example calls');
+  const ops = state.graph.nodes.filter((n) => (n.kind === 'op' || n.kind === 'job') && n.group === node.id);
+  const empty = document.createElement('option');
+  empty.value = '';
+  empty.textContent = 'nothing — an empty example';
+  callSelect.appendChild(empty);
+  for (const op of ops) {
+    const option = document.createElement('option');
+    option.value = op.label;
+    option.textContent = op.label;
+    callSelect.appendChild(option);
+  }
+  callValue.appendChild(callSelect);
+  callRow.appendChild(callKey);
+  callRow.appendChild(callValue);
+  wrap.appendChild(callRow);
+
+  const actions = document.createElement('div');
+  actions.className = 'add-actions';
+  const button = document.createElement('button');
+  button.className = 'save';
+  button.type = 'button';
+  button.textContent = 'add example';
+  const note = document.createElement('span');
+  note.className = 'note';
+  actions.appendChild(button);
+  actions.appendChild(note);
+  wrap.appendChild(actions);
+
+  button.addEventListener('click', async () => {
+    const name = nameInput.value.trim();
+    if (!name) {
+      note.textContent = 'name is required';
+      note.className = 'note bad';
+      return;
+    }
+    button.disabled = true;
+    note.textContent = 'arcod check…';
+    note.className = 'note pending';
+    try {
+      const body = await state.backend.addExample({
+        serviceName: node.label,
+        name,
+        op: callSelect.value || null,
+        env: state.data.env,
+      });
+      if (!body.ok) {
+        note.textContent = body.error || 'rejected';
+        note.className = 'note bad';
+        return;
+      }
+      applyPayload(body.payload);
+      if (body.added && state.nodeEls.has(body.added)) select(body.added, { scroll: false });
+      flash('added ' + name + ' · check clean');
+    } catch (error) {
+      note.textContent = 'cannot reach the server: ' + error.message;
+      note.className = 'note bad';
+    } finally {
+      button.disabled = false;
+    }
+  });
+
+  box.appendChild(wrap);
+  return box;
 }
 
 // Rules are removed one at a time, and only after a second click: a rule is a

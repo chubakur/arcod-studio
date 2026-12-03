@@ -268,6 +268,28 @@ export function lengthUnitOf(mod, type, depth = 0) {
     const decl = mod.types.find((item) => item.name === type.name);
     return decl ? lengthUnitOf(mod, decl.type, depth + 1) : 'characters';
 }
+// A one-line note for the bounds a contract carries, for the emitters that
+// have no keyword to put them in: GraphQL and proto cannot spell maxLength on
+// a field, so the generated text says it beside the field instead of dropping
+// the refinement the OpenAPI document and the runtime already enforce.
+export function boundsNote(mod, type) {
+    const lengths = lengthBoundsOf(mod, type);
+    const numeric = boundsOf(mod, type);
+    const parts = [];
+    if (lengths.min !== null && lengths.max !== null)
+        parts.push(lengths.min + '..' + lengths.max + ' characters');
+    else if (lengths.max !== null)
+        parts.push('up to ' + lengths.max + ' characters');
+    else if (lengths.min !== null)
+        parts.push('at least ' + lengths.min + ' characters');
+    if (numeric.min !== null && numeric.max !== null)
+        parts.push(numeric.min + '..' + numeric.max);
+    else if (numeric.max !== null)
+        parts.push('at most ' + numeric.max);
+    else if (numeric.min !== null)
+        parts.push('at least ' + numeric.min);
+    return parts.length === 0 ? null : parts.join(', ');
+}
 export function paramConstraint(mod, param) {
     return constraintOf(mod, param.type);
 }

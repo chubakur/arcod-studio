@@ -9,15 +9,28 @@ function withColonOffset(text) {
     return text.replace(/([+-]\d{2})(\d{2})$/, '$1:$2');
 }
 export function isIsoInstant(text) {
-    if (!ISO.test(text))
+    const parts = ISO.exec(text);
+    if (!parts)
+        return false;
+    // Date.parse accepts 24:00 and rolls it into the next day, but the runtime
+    // field validator refuses any hour past 23: a default written 24:00 passed
+    // check and was published as the next day while the same string in a body
+    // answered 400 (B165). A time of day has hours 00-23.
+    const [hour, minute] = parts[2].split(':').map(Number);
+    const second = parts[3] === undefined ? 0 : Number(parts[3]);
+    if (hour > 23 || minute > 59 || second > 59)
         return false;
     const at = Date.parse(withColonOffset(text));
     if (Number.isNaN(at))
         return false;
     // Date.parse rolls an impossible day over into the next month; compare the
-    // calendar day the spec wrote with the day the instant actually lands on.
-    const day = text.slice(0, 10);
-    return new Date(at).toISOString().slice(0, 10) === day;
+    // calendar day the spec wrote with the day that date names in its own zone.
+    // Comparing the UTC day would refuse a valid offset that crosses midnight:
+    // 2026-11-30T00:30:00+03:00 is the 30th where it was written and the 29th in
+    // UTC, and dropping it as "impossible" is a wrong verdict on a valid value.
+    const [year, month, day] = parts[1].split('-').map(Number);
+    const written = new Date(Date.UTC(year, month - 1, day));
+    return written.getUTCFullYear() === year && written.getUTCMonth() === month - 1 && written.getUTCDate() === day;
 }
 // The one spelling a stored instant has (a default, an insert, a `where`
 // filter): UTC, milliseconds, `T`, `Z`. Two drivers and the model read the

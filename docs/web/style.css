@@ -293,6 +293,14 @@ pre.source span { white-space: pre; }
 
 .add-form .row.edit { margin-bottom: 6px; }
 .add-actions { display: flex; align-items: center; gap: 8px; margin-top: 2px; }
+.add-form select {
+  background: var(--panel-2);
+  border: 1px solid var(--line);
+  color: var(--text);
+  border-radius: 6px;
+  font-size: 11px;
+  padding: 4px 6px;
+}
 .add-actions button.save,
 .add-form > button.save {
   background: var(--panel-2);

@@ -1,25 +1,27 @@
-import { dialectNamed } from '../dialects.js?v=7d276bcb';
-import { asOnce } from '../check.js?v=7d276bcb';
-import { HANDLER_TEMPLATES, templateFor } from '../templates.js?v=7d276bcb';
-import { referenceBodies } from '../reference.js?v=7d276bcb';
-import { SQL_STORE_SOURCE } from './sql-store.js?v=7d276bcb';
-import { PG_STORE_SOURCE, PG_SQL_STORE_SOURCE } from './pg-store.js?v=7d276bcb';
-import { IDENTITY_SOURCE } from './identity.js?v=7d276bcb';
-import { BLOB_SOURCE } from './blob.js?v=7d276bcb';
-import { LLM_SOURCE } from './llm.js?v=7d276bcb';
-import { endpointSource } from './endpoint.js?v=7d276bcb';
-import { olapRuntime } from './olap-runtime.js?v=7d276bcb';
-import { mailRuntime } from './mail-runtime.js?v=7d276bcb';
-import { olapTableNamesFromBodies, olapTablesFromTypes, olapUseOptions } from './olap.js?v=7d276bcb';
-import { STREAM_SOURCE } from './stream.js?v=7d276bcb';
-import { TX_GATE_SOURCE } from './tx-gate.js?v=7d276bcb';
-import { QUEUE_SOURCE, QUEUE_SHUTDOWN, OUTBOX_SHUTDOWN, OUTBOX_SOURCE, outboxSource, consumerSource } from './queue.js?v=7d276bcb';
-import { storageKind, storageUse } from '../capabilities.js?v=7d276bcb';
-import { localEnvironment } from './compose.js?v=7d276bcb';
-import { endpointEnv } from '../providers.js?v=7d276bcb';
-import { baseType, entitiesFromBodies, fieldDefault, migrationPlan, recordColumns } from '../migrate.js?v=7d276bcb';
-import { boundsOf, constraintTable, lengthBoundsOf } from '../constraints.js?v=7d276bcb';
-import { inputKinds as contractInputKinds, parseRoute, successOutcomes } from './contract.js?v=7d276bcb';
+import { implBodyFor, implBodyKeyFor, implBodyPath, topLevelDeclarations } from '../impl.js?v=7f8cb81d';
+import { dialectNamed } from '../dialects.js?v=7f8cb81d';
+import { asOnce } from '../check.js?v=7f8cb81d';
+import { HANDLER_TEMPLATES, templateFor } from '../templates.js?v=7f8cb81d';
+import { referenceBodies } from '../reference.js?v=7f8cb81d';
+import { SQL_STORE_SOURCE } from './sql-store.js?v=7f8cb81d';
+import { PG_STORE_SOURCE, PG_SQL_STORE_SOURCE } from './pg-store.js?v=7f8cb81d';
+import { IDENTITY_SOURCE } from './identity.js?v=7f8cb81d';
+import { BLOB_SOURCE } from './blob.js?v=7f8cb81d';
+import { LLM_SOURCE } from './llm.js?v=7f8cb81d';
+import { endpointSource } from './endpoint.js?v=7f8cb81d';
+import { olapRuntime } from './olap-runtime.js?v=7f8cb81d';
+import { mailRuntime } from './mail-runtime.js?v=7f8cb81d';
+import { olapTableNamesFromBodies, olapTablesFromTypes, olapUseOptions } from './olap.js?v=7f8cb81d';
+import { STREAM_SOURCE } from './stream.js?v=7f8cb81d';
+import { TX_GATE_SOURCE } from './tx-gate.js?v=7f8cb81d';
+import { QUEUE_SOURCE, QUEUE_SHUTDOWN, OUTBOX_SHUTDOWN, OUTBOX_SOURCE, outboxSource, consumerSource } from './queue.js?v=7f8cb81d';
+import { storageKind, storageUse } from '../capabilities.js?v=7f8cb81d';
+import { sentryProviderBound, sentrySource } from './sentry.js?v=7f8cb81d';
+import { localEnvironment } from './compose.js?v=7f8cb81d';
+import { endpointEnv } from '../providers.js?v=7f8cb81d';
+import { baseType, entitiesFromBodies, fieldDefault, migrationPlan, recordColumns } from '../migrate.js?v=7f8cb81d';
+import { boundsOf, constraintTable, lengthBoundsOf } from '../constraints.js?v=7f8cb81d';
+import { inputKinds as contractInputKinds, paramDefaults, parseRoute, requiredParams, strictParams, successOutcomes } from './contract.js?v=7f8cb81d';
 // "publish(topic, message) -> Receipt" -> { name: 'publish', params: [...] }.
 // A signature the compiler cannot read is skipped: the emitter never writes a
 // method it does not understand.
@@ -122,10 +124,10 @@ function pluginWireSource(bindings) {
         '',
     ].join('\n');
 }
-const SERVICE_TEMPLATE = `import http from '../shim/http.js?v=7d276bcb';
-import net from '../shim/net.js?v=7d276bcb';
-import { randomUUID, randomBytes, scryptSync, timingSafeEqual } from '../shim/crypto.js?v=7d276bcb';
-import { AsyncLocalStorage } from '../shim/async_hooks.js?v=7d276bcb';
+const SERVICE_TEMPLATE = `import http from '../shim/http.js?v=7f8cb81d';
+import net from '../shim/net.js?v=7f8cb81d';
+import { randomUUID, randomBytes, scryptSync, timingSafeEqual } from '../shim/crypto.js?v=7f8cb81d';
+import { AsyncLocalStorage } from '../shim/async_hooks.js?v=7f8cb81d';
 
 const CONFIG = __CONFIG__;
 CONFIG.timeoutMs = Number(process.env.ARCod_TIMEOUT_MS || CONFIG.timeoutMs || 30000);
@@ -296,6 +298,7 @@ function flushOtlp() {
 }
 
 
+__SENTRY_SOURCE__
 function prometheusMetrics() {
   const out = [];
   out.push('# HELP arcod_requests_total Total HTTP requests by method, route and status.');
@@ -371,7 +374,11 @@ const LUA_TAKE_IF = [
   "end",
   "if v ~= ARGV[1] then return 'conflict' end",
   "redis.call('DEL', KEYS[1])",
-  "redis.call('SET', KEYS[2], '1', 'PX', ARGV[2])",
+  "if ARGV[2] == '0' then",
+  "  redis.call('SET', KEYS[2], '1')",
+  "else",
+  "  redis.call('SET', KEYS[2], '1', 'PX', ARGV[2])",
+  "end",
   "return 'ok'",
 ].join('\\n');
 
@@ -379,7 +386,11 @@ const LUA_READ = [
   "local v = redis.call('GET', KEYS[1])",
   "if v then",
   "  redis.call('DEL', KEYS[1])",
-  "  redis.call('SET', KEYS[2], '1', 'PX', ARGV[1])",
+  "  if ARGV[1] == '0' then",
+  "    redis.call('SET', KEYS[2], '1')",
+  "  else",
+  "    redis.call('SET', KEYS[2], '1', 'PX', ARGV[1])",
+  "  end",
   "  return {'ok', v}",
   "end",
   "if redis.call('EXISTS', KEYS[2]) == 1 then return {'gone'} end",
@@ -586,6 +597,13 @@ class RedisStore {
     return out;
   }
 
+  // B174: a bare counter lives at the key itself (INCRBY), the same
+  // primitive Go's io.KV.Incr and Python's io.counter speak, so a counter
+  // started in one language continues in another instead of reading null.
+  async incrby(key, by) {
+    return Number(await this.command('INCRBY', key, String(by)));
+  }
+
   async exists(key) {
     const n = await this.command('EXISTS', key);
     return Number(n) === 1;
@@ -642,7 +660,9 @@ class RedisStore {
     const value = await this.command('GET', messageKey);
     if (value !== null) {
       await this.command('DEL', messageKey);
-      await this.command('SET', goneKey, '1', 'PX', String(ttlMs));
+      // A ttl of zero means the marker does not expire (redis refuses PX 0).
+      if (Number(ttlMs) > 0) await this.command('SET', goneKey, '1', 'PX', String(ttlMs));
+      else await this.command('SET', goneKey, '1');
       return { state: 'ok', value: String(value) };
     }
     if ((await this.command('EXISTS', goneKey)) === 1) return { state: 'gone' };
@@ -733,6 +753,18 @@ class MemoryStore {
     return out;
   }
 
+  // B174: INCRBY over the raw key; a missing key starts at zero, as on
+  // redis, and a non-integer value is an error rather than a silent NaN.
+  incrby(key, by) {
+    const entry = this.map.get(key);
+    const live = entry && entry.expires > Date.now();
+    const current = live ? Number(entry.value) : 0;
+    if (!Number.isFinite(current)) throw new Error('arcodio: value at ' + key + ' is not a counter');
+    const next = current + Number(by);
+    this.map.set(key, { value: String(next), expires: live ? entry.expires : Infinity });
+    return next;
+  }
+
   async exists(key) {
     const entry = this.map.get(key);
     if (!entry) return false;
@@ -748,7 +780,11 @@ class MemoryStore {
     if (!entry || entry.expires <= Date.now()) return false;
     if (String(entry.value) !== String(expected)) return false;
     this.map.delete(messageKey);
-    this.map.set(goneKey, { value: '1', expires: Date.now() + ttlMs });
+    // No ttl (or a missing one) means the marker never expires: adding an
+    // undefined ttl to the clock yields NaN, which compares false against
+    // every deadline and so outlives the record by accident instead of by
+    // rule.
+    this.map.set(goneKey, { value: '1', expires: Number(ttlMs) > 0 ? Date.now() + Number(ttlMs) : Infinity });
     return true;
   }
 
@@ -765,7 +801,7 @@ class MemoryStore {
     }
     if (value !== null) {
       this.map.delete(messageKey);
-      this.map.set(goneKey, { value: '1', expires: Date.now() + ttlMs });
+      this.map.set(goneKey, { value: '1', expires: Number(ttlMs) > 0 ? Date.now() + Number(ttlMs) : Infinity });
       return { state: 'ok', value };
     }
     this.map.delete(messageKey);
@@ -1765,15 +1801,38 @@ function send(res, status, body, type, filename) {
 // B92.2: a file clause on an operation promises the
 // response body is the file. Bytes (a Buffer or a Uint8Array) go out as they
 // are; a string body goes out as UTF-8; the content type and the download name
-// are the contract's, never the body's. A name carries the header, so a
-// character the header cannot hold is replaced instead of splitting it.
+// are the contract's, never the body's.
+//
+// A name carries the header, so a character the header cannot hold is replaced
+// in the ASCII fallback instead of splitting it. Replacing alone lost a name
+// spelled in another alphabet (отчёт.csv arrived as _____.csv, B164):
+// RFC 6266 filename* carries the exact UTF-8 name percent-encoded, and a
+// client that understands it prefers it over the fallback.
+function fileDisposition(name) {
+  const text = String(name);
+  let ascii = '';
+  let extended = false;
+  for (let i = 0; i < text.length; i += 1) {
+    const code = text.charCodeAt(i);
+    if (code < 32 || code > 126) {
+      extended = true;
+      ascii += '_';
+    } else if (code === 34 || code === 92) {
+      ascii += '_';
+    } else {
+      ascii += text[i];
+    }
+  }
+  if (!extended) return 'attachment; filename="' + ascii + '"';
+  const encoded = encodeURIComponent(text).replace(/['()*]/g, (c) => '%' + c.charCodeAt(0).toString(16).toUpperCase());
+  return 'attachment; filename="' + ascii + '"; filename*=UTF-8' + String.fromCharCode(39) + String.fromCharCode(39) + encoded;
+}
 function sendFile(res, status, body, type, name) {
   const bytes = body instanceof Uint8Array ? Buffer.from(body) : Buffer.from(body === undefined || body === null ? '' : String(body), 'utf8');
-  const safe = String(name).replace(/[^\x20-\x7e]/g, '_').replace(/["]/g, '');
   res.writeHead(status, {
     'content-type': type,
     'content-length': bytes.length,
-    'content-disposition': 'attachment; filename="' + safe + '"',
+    'content-disposition': fileDisposition(name),
     'cache-control': 'no-store',
     'x-content-type-options': 'nosniff',
   });
@@ -1888,6 +1947,16 @@ function readBody(req, limit) {
   });
 }
 
+// A media type is case-insensitive (RFC 9110) and a structured +json suffix
+// still names JSON (RFC 6839): Application/JSON and application/vnd.api+json
+// carry the same format as application/json. Comparing the raw header refused
+// both with 400 while the body was readable; parameters after the semicolon
+// never change the type either.
+function isJsonBody(req) {
+  const type = String(req.headers['content-type'] || '').split(';')[0].trim().toLowerCase();
+  return type === 'application/json' || type.endsWith('+json');
+}
+
 // __HANDLERS_START__
 async function handleCreate(req, res) {
   let raw;
@@ -1898,8 +1967,7 @@ async function handleCreate(req, res) {
   }
 
   let body = raw;
-  const type = String(req.headers['content-type'] || '');
-  if (type.includes('application/json')) {
+  if (isJsonBody(req)) {
     try {
       const parsed = JSON.parse(raw || '{}');
       body = typeof parsed.body === 'string' ? parsed.body : '';
@@ -2035,6 +2103,7 @@ __HEALTH_CHECK__
     // the log, and only our own Internal message (which never carries user
     // data) is echoed to the client.
     console.error('request failed:', err && err.stack ? err.stack : err);
+    __SENTRY_CAPTURE__
     const message = err instanceof ArcodError && err.error === 'Internal' && err.message ? err.message : 'internal error';
     send(res, 500, JSON.stringify({ error: 'Internal', message }));
     metricError(opName || routeName);
@@ -2057,7 +2126,7 @@ server.listen(PORT, '0.0.0.0', () => {
 
 __SHUTDOWN__
 `;
-const CRYPTO_IMPORT = "import { randomUUID, randomBytes, scryptSync, timingSafeEqual } from '../shim/crypto.js?v=7d276bcb';";
+const CRYPTO_IMPORT = "import { randomUUID, randomBytes, scryptSync, timingSafeEqual } from '../shim/crypto.js?v=7f8cb81d';";
 // The store sources are standalone modules for their own tests; inside the
 // service the net/crypto imports come from the template, so strip them and
 // bind the single name the client needs.
@@ -2084,7 +2153,7 @@ function ipv4FirstPreamble(mod) {
     }));
     if (!byHost)
         return '';
-    return "import dns from '../shim/dns.js?v=7d276bcb';\ndns.setDefaultResultOrder('ipv4first');\n";
+    return "import dns from '../shim/dns.js?v=7f8cb81d';\ndns.setDefaultResultOrder('ipv4first');\n";
 }
 // __HEALTH_CHECK__: the probe body. A single store keeps the shape it always
 // had; a two-store sql service names every base in stores and answers 503
@@ -2298,7 +2367,11 @@ function sagaSource(svc, impl) {
         // an operation with no impl/toString.mjs, and the old truthy check
         // bundled that function as source (arcod build threw "source.trim is not
         // a function").
-        .filter((op) => op.kind === 'op' && Object.hasOwn(impl, op.name))
+        // A body may sit under impl/<service>/ (B147), so the lookup asks the same
+        // helper the emitter uses for the body itself; a flat impl/<op> stays the
+        // fallback. Own keys only: an operation named toString has a body when a
+        // file exists, not because Object.prototype has one.
+        .filter((op) => op.kind === 'op' && implBodyKeyFor(impl, svc.name, op.name) !== null)
         .map((op) => {
         const fn = 'impl' + op.name.charAt(0).toUpperCase() + op.name.slice(1);
         return '    ' + JSON.stringify(op.name) + ': ' + fn + ',';
@@ -2338,7 +2411,10 @@ function sagaSource(svc, impl) {
         '  return await fn(input, io);',
         '}',
         '',
-        'async function runSaga(name, input, io) {',
+        // The failure hook (B149) is the saga's one observable end: it runs after
+        // the compensations and is handed { step, error }. Its own failure is a
+        // log, not a retry -- the saga is already terminal.
+        'async function runSaga(name, input, io, failureOp) {',
         '  const saga = SAGAS.find((s) => s.name === name);',
         "  if (!saga) throw new Error('saga: unknown saga ' + name);",
         '  const completed = [];',
@@ -2370,7 +2446,20 @@ function sagaSource(svc, impl) {
         '        }',
         '      }',
         "      metricCapability('saga.' + name + '.compensated');",
-        "      return { result: { status: 'compensated', step: step.name, error: String(lastError && lastError.message ? lastError.message : lastError) } };",
+        "      const outcome = { status: 'compensated', step: step.name, error: String(lastError && lastError.message ? lastError.message : lastError) };",
+        '      if (failureOp) {',
+        '        const hook = OWN_OPS[failureOp];',
+        '        if (!hook) {',
+        "          console.error('saga failure hook has no body: ' + failureOp);",
+        '        } else {',
+        '          try {',
+        '            await hook({ step: outcome.step, error: outcome.error }, io);',
+        '          } catch (error) {',
+        "            console.error('saga failure hook failed:', failureOp, error && error.message ? error.message : error);",
+        '          }',
+        '        }',
+        '      }',
+        '      return { result: outcome };',
         '    }',
         '    completed.push(step);',
         '  }',
@@ -2394,12 +2483,18 @@ function queueSourceFor(svc, impl) {
         const retry = op.clauses.find((clause) => clause.kind === 'retry');
         const sagaClause = op.clauses.find((clause) => clause.kind === 'saga');
         const isSaga = sagaClause && sagaClause.kind === 'saga';
-        if (!isSaga && !Object.hasOwn(impl, op.name))
+        const failure = op.clauses.find((clause) => clause.kind === 'failure');
+        if (!isSaga && implBodyKeyFor(impl, svc.name, op.name) === null)
             return [];
         return [{
                 topic: consume.source.split('.').slice(1).join('.'),
+                // A saga job names its failure hook here: runSaga takes it as the
+                // fourth argument, so one saga driven by two jobs can report to two
+                // different hooks (B149).
                 handler: isSaga
-                    ? '(input, io) => runSaga(' + JSON.stringify(sagaClause.name) + ', input, io)'
+                    ? '(input, io) => runSaga(' + JSON.stringify(sagaClause.name) + ', input, io'
+                        + (failure && failure.kind === 'failure' ? ', ' + JSON.stringify(failure.op) : '')
+                        + ')'
                     : 'impl' + op.name.charAt(0).toUpperCase() + op.name.slice(1),
                 params: op.params.map((param) => param.name),
                 retry: retry && retry.kind === 'retry' ? retry.value : 3,
@@ -2439,7 +2534,7 @@ function cryptoImportFor(svc, withBodies, dialect = 'mysql') {
     if (svc.uses.some((use) => use.capability === 'blob' || use.capability.endsWith('.blob'))) {
         names.push('createHash', 'createHmac');
     }
-    return "import { " + [...new Set(names)].join(', ') + " } from '../shim/crypto.js?v=7d276bcb';";
+    return "import { " + [...new Set(names)].join(', ') + " } from '../shim/crypto.js?v=7f8cb81d';";
 }
 export function emitService(mod, options = {}) {
     const svc = pickService(mod, options.service);
@@ -2508,6 +2603,12 @@ export function emitService(mod, options = {}) {
         port: options.port ?? 3000,
         ttlMs,
         instant: ttlMs,
+        // The gone marker a one-step take leaves behind lives as long as the
+        // record did. The scaffold handlers and the body facade read this name;
+        // nothing defined it, so `io.takeIf` handed redis `PX undefined` and
+        // answered 500 on the live store while the memory driver silently kept a
+        // marker that never expired (B181).
+        goneTtlMs: ttlMs,
         minBody: limits.min,
         maxBody: limits.max,
         concurrency: budgetConcurrency(svc),
@@ -2533,7 +2634,14 @@ export function emitService(mod, options = {}) {
         .replace('const CONFIG = __CONFIG__;', () => ipv4FirstPreamble(mod) + 'const CONFIG = __CONFIG__;')
         .replace('__QUEUE_SOURCE__\n', () => queueSourceFor(svc, options.impl) + (outboxActive(svc) && options.impl ? outboxSource(options.dialect) + '\n' : ''))
         .replace('__QUEUE_WIRE__', () => (hasQueue(svc) && options.impl ? (outboxActive(svc) ? 'startOutboxDispatcher();\n' : '') + 'startConsumers();\n' : ''))
-        .replace('__SHUTDOWN__', () => (outboxActive(svc) && options.impl ? OUTBOX_SHUTDOWN : hasQueue(svc) && options.impl ? QUEUE_SHUTDOWN : DEFAULT_SHUTDOWN));
+        .replace('__SHUTDOWN__', () => (outboxActive(svc) && options.impl ? OUTBOX_SHUTDOWN : hasQueue(svc) && options.impl ? QUEUE_SHUTDOWN : DEFAULT_SHUTDOWN))
+        .replace('__SENTRY_SOURCE__', () => (sentryProviderBound(mod, options.registry) ? sentrySource({ release: mod.name + '@' + mod.version }) : ''))
+        .replace('__SENTRY_CAPTURE__', () => (sentryProviderBound(mod, options.registry)
+        ? "sentryCapture(err, { operation: opName, route: routeName, method: req.method, requestId: (requestCtx.getStore() || {}).id, actorId: (requestCtx.getStore() || {}).actor, path: String(req.url || '').split('?')[0], status: 500, handled: true });"
+        : ''))
+        .replace('__SENTRY_CAPTURE_IMPL__', () => (sentryProviderBound(mod, options.registry)
+        ? "sentryCapture(error, { operation: opName, method: req.method, requestId: (requestCtx.getStore() || {}).id, actorId: (requestCtx.getStore() || {}).actor, path: String(req.url || '').split('?')[0], status: 500, handled: true });"
+        : ''));
     const header = [
         '// Generated by arcod from ' + mod.name + '@' + mod.version + ' (' + svc.name + '). Do not edit.',
         '// Routes, limits, errors and rules come from the model.',
@@ -2636,7 +2744,7 @@ function guardedHandlers(svc) {
         '',
     ];
     if (names.includes('create')) {
-        parts.push('async function handleCreate(req, res) {', '  let raw;', '  try {', '    raw = await readBody(req, CONFIG.maxBody + 4096);', '  } catch {', "    return sendError(res, 'Invalid');", '  }', '', '  let body = raw;', "  let password = '';", "  const type = String(req.headers['content-type'] || '');", "  if (type.includes('application/json')) {", '    try {', "      const parsed = JSON.parse(raw || '{}');", "      body = typeof parsed.body === 'string' ? parsed.body : '';", "      password = typeof parsed.password === 'string' ? parsed.password : '';", '    } catch {', "      return sendError(res, 'Invalid');", '    }', '  }', '', "  const size = Buffer.byteLength(body, 'utf8');", '  if (size < CONFIG.minBody || size > CONFIG.maxBody) {', "    return sendError(res, 'Invalid');", '  }', '', '  const record = JSON.stringify({ b: body, h: password ? hashPassword(password) : null });', '  const id = randomUUID();', "  await store.set('msg:' + id, record, CONFIG.instant);", "  send(res, 201, JSON.stringify({ id }), 'application/json');", '}', '');
+        parts.push('async function handleCreate(req, res) {', '  let raw;', '  try {', '    raw = await readBody(req, CONFIG.maxBody + 4096);', '  } catch {', "    return sendError(res, 'Invalid');", '  }', '', '  let body = raw;', "  let password = '';", "  if (isJsonBody(req)) {", '    try {', "      const parsed = JSON.parse(raw || '{}');", "      body = typeof parsed.body === 'string' ? parsed.body : '';", "      password = typeof parsed.password === 'string' ? parsed.password : '';", '    } catch {', "      return sendError(res, 'Invalid');", '    }', '  }', '', "  const size = Buffer.byteLength(body, 'utf8');", '  if (size < CONFIG.minBody || size > CONFIG.maxBody) {', "    return sendError(res, 'Invalid');", '  }', '', '  const record = JSON.stringify({ b: body, h: password ? hashPassword(password) : null });', '  const id = randomUUID();', "  await store.set('msg:' + id, record, CONFIG.instant);", "  send(res, 201, JSON.stringify({ id }), 'application/json');", '}', '');
     }
     if (names.includes('read')) {
         parts.push('async function handleRead(req, res, id) {', '  if (!/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(id)) {', "    return sendError(res, 'NotFound');", '  }', '', "  const key = 'msg:' + id;", '  const stored = await store.get(key);', '  if (stored == null) {', "    const consumed = await store.exists('gone:' + id);", "    return sendError(res, consumed ? CONFIG.consumedError : 'NotFound');", '  }', '', '  let record;', "  try { record = JSON.parse(stored); } catch { record = { b: stored, h: null }; }", "  if (typeof record.b !== 'string') record = { b: stored, h: null };", '', '  if (record.h) {', "    const url = new URL(req.url || '/', 'http://localhost');", "    const provided = url.searchParams.get('password') || String(req.headers['x-password'] || '');", "    if (!verifyPassword(provided, record.h)) return sendError(res, 'WrongPassword');", '  }', '', "  const taken = await store.takeIf(key, 'gone:' + id, CONFIG.instant, stored);", "  if (!taken) return sendError(res, CONFIG.consumedError);", "  send(res, 200, record.b, 'text/plain; charset=utf-8');", '}', '');
@@ -3037,7 +3145,10 @@ function sqlEntityIoLines() {
     ];
 }
 function implHandlers(svc, impl, guarded, externals, mod, plugins, implLib) {
-    const bodies = svc.contract.filter((op) => Object.hasOwn(impl, op.name));
+    // A body filed under impl/<service>/ answers that service alone, so two
+    // services may each own an operation named stats (B147); the flat
+    // impl/<op>.mjs stays the fallback a one-service module uses.
+    const bodies = svc.contract.filter((op) => implBodyKeyFor(impl, svc.name, op.name) !== null);
     const ops = bodies.filter((op) => op.kind === 'op');
     const names = bodies.map((op) => op.name);
     const parts = [];
@@ -3058,14 +3169,38 @@ function implHandlers(svc, impl, guarded, externals, mod, plugins, implLib) {
     // URL form back to the declared scalar, so one contract has one shape
     // regardless of where the parameter travelled.
     const inputKinds = {};
+    // A required parameter is judged by presence, not by value: '?q=' sent an
+    // empty string and the contract promised a string, so only an absent name is
+    // Invalid. A '?param' is not in this table and stays a legitimate null.
+    const requiredInputs = {};
+    // A parameter that declares a default is not required, but it still cannot be
+    // null: an explicit null is a value the contract does not admit (B171). The
+    // strict list is every non-'?' parameter; the required list is the subset the
+    // request must actually carry.
+    const strictInputs = {};
+    // The literal a declared default fills an omitted parameter with. Computing
+    // it once here is why the three runtimes cannot drift: each one reads the same
+    // resolved value (src/migrate.ts defaultValue), not the expression again.
+    const defaultInputs = {};
     for (const op of svc.contract) {
         if (op.kind !== 'op')
             continue;
         const table = contractInputKinds(mod, op);
         if (Object.keys(table).length > 0)
             inputKinds[op.name] = table;
+        const required = requiredParams(op);
+        if (required.length > 0)
+            requiredInputs[op.name] = required;
+        const strict = strictParams(op);
+        if (strict.length > 0)
+            strictInputs[op.name] = strict;
+        const defaults = {};
+        for (const [name, item] of Object.entries(paramDefaults(mod, op)))
+            defaults[name] = item.value;
+        if (Object.keys(defaults).length > 0)
+            defaultInputs[op.name] = defaults;
     }
-    parts.push('const CONSTRAINTS = ' + JSON.stringify(constraints, null, 2) + ';', '', 'const INPUT_KINDS = ' + JSON.stringify(inputKinds, null, 2) + ';', '', 'function coerceUrl(op, input, fromUrl) {', '  const spec = INPUT_KINDS[op];', '  if (!spec) return null;', '  for (const name of Object.keys(spec)) {', '    if (!fromUrl.has(name)) continue;', '    const raw = input[name];', '    if (raw === null || raw === undefined) continue;', '    if (spec[name] === "bool") {', '      if (raw === "true") { input[name] = true; continue; }', '      if (raw === "false") { input[name] = false; continue; }', '      return name + " must be true or false";', '    }', '    const text = String(raw).trim();', '    const number = typeof raw === "number" ? raw : (text === "" ? NaN : Number(text));', '    if (spec[name] === "int") {', '      if (!Number.isInteger(number)) return name + " must be an integer";', '    } else if (!Number.isFinite(number)) return name + " must be a number";', '    input[name] = number;', '  }', '  return null;', '}', '', "function validateInput(op, input, fromBody) {", "  // The body is typed by JSON itself: 3 is a number, '3' is a string. The", "  // URL form is text and is coerced above; the body is only checked, so a", "  // string a client meant as a number is refused here instead of being", "  // stored as one (sql read 'false' as TRUE). A typed parameter never", "  // reaches the store's own message: a fraction is refused here too.", "  const kinds = INPUT_KINDS[op];", "  if (kinds && fromBody) {", "    for (const name of Object.keys(kinds)) {", "      if (!fromBody.has(name)) continue;", "      const value = input[name];", "      if (value === null || value === undefined) continue;", "      if (kinds[name] === 'bool') {", "        if (typeof value !== 'boolean') return name + ' must be a boolean';", "        continue;", "      }", "      if (kinds[name] === 'int') {", "        if (typeof value !== 'number' || !Number.isInteger(value)) return name + ' must be an integer';", "        continue;", "      }", "      if (typeof value !== 'number' || !Number.isFinite(value)) return name + ' must be a number';", "    }", "  }", '  const spec = CONSTRAINTS[op];', '  if (!spec) return null;', '  for (const name of Object.keys(spec)) {', '    const rule = spec[name];', '    const value = input[name];', '    if (value === null || value === undefined) continue;', '    if (rule.enum) {', '      if (!rule.enum.includes(String(value))) return name + " must be one of " + rule.enum.join(", ");', '      continue;', '    }', '    if (rule.min !== undefined || rule.max !== undefined) {', '      const number = typeof value === "number" ? value : Number(value);', '      if (rule.integer && !Number.isInteger(number)) return name + " must be an integer";', '      if (!rule.integer && !Number.isFinite(number)) return name + " must be a number";', '      if (rule.min !== undefined && number < rule.min) return name + " must be >= " + rule.min;', '      if (rule.max !== undefined && number > rule.max) return name + " must be <= " + rule.max;', '      continue;', '    }', '    if (rule.minLength !== undefined || rule.maxLength !== undefined) {', '      const length = typeof value === "string" ? (rule.unit === "bytes" ? Buffer.byteLength(value, "utf8") : [...value].length) : -1;', '      const unit = rule.unit === "bytes" ? "bytes" : "characters";', '      if (length < 0) return name + " must be a string";', '      if (rule.minLength !== undefined && length < rule.minLength) return name + " must be at least " + rule.minLength + " " + unit;', '      if (rule.maxLength !== undefined && length > rule.maxLength) return name + " must be at most " + rule.maxLength + " " + unit;', '    }', '    if (rule.format === "email" && (typeof value !== "string" || !/^[^\\s@]+@[^\\s@]+\\.[^\\s@]+$/.test(value))) return name + " must be an email";', '    if (rule.format === "uri" && (typeof value !== "string" || !/^[a-z][a-z0-9+.-]*:\\/\\/[^\\s]+$/i.test(value))) return name + " must be a url";', '  }', '  return null;', '}', '');
+    parts.push('const CONSTRAINTS = ' + JSON.stringify(constraints, null, 2) + ';', '', 'const INPUT_KINDS = ' + JSON.stringify(inputKinds, null, 2) + ';', '', 'const REQUIRED = ' + JSON.stringify(requiredInputs, null, 2) + ';', '', 'const STRICT = ' + JSON.stringify(strictInputs, null, 2) + ';', '', 'const DEFAULTS = ' + JSON.stringify(defaultInputs, null, 2) + ';', '', 'function coerceUrl(op, input, fromUrl) {', '  const spec = INPUT_KINDS[op];', '  if (!spec) return null;', '  for (const name of Object.keys(spec)) {', '    if (!fromUrl.has(name)) continue;', '    const raw = input[name];', '    if (raw === null || raw === undefined) continue;', '    if (spec[name] === "bool") {', '      if (raw === "true") { input[name] = true; continue; }', '      if (raw === "false") { input[name] = false; continue; }', '      return name + " must be true or false";', '    }', '    const text = String(raw).trim();', '    const number = typeof raw === "number" ? raw : (text === "" ? NaN : Number(text));', '    if (spec[name] === "int") {', '      if (!Number.isInteger(number)) return name + " must be an integer";', '    } else if (!Number.isFinite(number)) return name + " must be a number";', '    input[name] = number;', '  }', '  return null;', '}', '', "function validateInput(op, input, fromBody) {", "  // The body is typed by JSON itself: 3 is a number, '3' is a string. The", "  // URL form is text and is coerced above; the body is only checked, so a", "  // string a client meant as a number is refused here instead of being", "  // stored as one (sql read 'false' as TRUE). A typed parameter never", "  // reaches the store's own message: a fraction is refused here too.", "  const kinds = INPUT_KINDS[op];", "  if (kinds && fromBody) {", "    for (const name of Object.keys(kinds)) {", "      if (!fromBody.has(name)) continue;", "      const value = input[name];", "      if (value === null || value === undefined) continue;", "      if (kinds[name] === 'bool') {", "        if (typeof value !== 'boolean') return name + ' must be a boolean';", "        continue;", "      }", "      if (kinds[name] === 'int') {", "        if (typeof value !== 'number' || !Number.isInteger(value)) return name + ' must be an integer';", "        continue;", "      }", "      if (typeof value !== 'number' || !Number.isFinite(value)) return name + ' must be a number';", "    }", "  }", '  const spec = CONSTRAINTS[op];', '  if (!spec) return null;', '  for (const name of Object.keys(spec)) {', '    const rule = spec[name];', '    const value = input[name];', '    if (value === null || value === undefined) continue;', '    if (rule.enum) {', '      if (!rule.enum.includes(String(value))) return name + " must be one of " + rule.enum.join(", ");', '      continue;', '    }', '    if (rule.min !== undefined || rule.max !== undefined) {', '      const number = typeof value === "number" ? value : Number(value);', '      if (rule.integer && !Number.isInteger(number)) return name + " must be an integer";', '      if (!rule.integer && !Number.isFinite(number)) return name + " must be a number";', '      if (rule.min !== undefined && number < rule.min) return name + " must be >= " + rule.min;', '      if (rule.max !== undefined && number > rule.max) return name + " must be <= " + rule.max;', '      continue;', '    }', '    if (rule.minLength !== undefined || rule.maxLength !== undefined) {', '      const length = typeof value === "string" ? (rule.unit === "bytes" ? Buffer.byteLength(value, "utf8") : [...value].length) : -1;', '      const unit = rule.unit === "bytes" ? "bytes" : "characters";', '      if (length < 0) return name + " must be a string";', '      if (rule.minLength !== undefined && length < rule.minLength) return name + " must be at least " + rule.minLength + " " + unit;', '      if (rule.maxLength !== undefined && length > rule.maxLength) return name + " must be at most " + rule.maxLength + " " + unit;', '    }', '    if (rule.format === "email" && (typeof value !== "string" || !/^[^\\s@]+@[^\\s@]+\\.[^\\s@]+$/.test(value))) return name + " must be an email";', '    if (rule.format === "uri" && (typeof value !== "string" || !/^[a-z][a-z0-9+.-]*:\\/\\/[^\\s]+$/i.test(value))) return name + " must be a url";', '  }', '  return null;', '}', '');
     if (implLib) {
         // One copy for every body: a helper declared here is a top-level function
         // the bodies call, and the shared namespace is what A093 guards.
@@ -3074,8 +3209,9 @@ function implHandlers(svc, impl, guarded, externals, mod, plugins, implLib) {
         parts.push('');
     }
     for (const name of names) {
-        const source = Object.hasOwn(impl, name) ? impl[name] : undefined;
-        if (!source)
+        const key = implBodyKeyFor(impl, svc.name, name);
+        const source = key === null ? undefined : implBodyFor(impl, svc.name, name);
+        if (!source || key === null)
             continue;
         const fn = 'impl' + name.charAt(0).toUpperCase() + name.slice(1);
         // The declared name need not be the identifier: `delete` is not one in
@@ -3087,7 +3223,7 @@ function implHandlers(svc, impl, guarded, externals, mod, plugins, implLib) {
             .replace(/export\s+async\s+function\s+[A-Za-z_$][\w$]*\s*\(/, 'async function ' + fn + '(')
             .replace(/export\s+function\s+[A-Za-z_$][\w$]*\s*\(/, 'async function ' + fn + '(')
             .replace(/^export\s+/gm, '');
-        parts.push('// impl/' + name + '.mjs');
+        parts.push('// ' + implBodyPath(key));
         parts.push(renamed);
         parts.push('');
     }
@@ -3134,7 +3270,11 @@ function implHandlers(svc, impl, guarded, externals, mod, plugins, implLib) {
     // io.get/io.set are the pair a body should reach for (B91): the record
     // envelope { b, h } and the 'msg:' prefix stay inside. io.load/io.save
     // remain for the bodies that already speak the envelope.
-    '    async get(id) {', "      const raw = await store.get('msg:' + id);", '      if (raw == null) return null;', "      try { const rec = JSON.parse(raw); if (rec && typeof rec === 'object' && 'b' in rec) return rec.b === undefined ? null : rec.b; } catch {}", '      return raw;', '    },', '    async set(id, value) {', "      await store.set('msg:' + id, JSON.stringify({ b: value === undefined ? null : value, h: null }), CONFIG.ttlMs);", '    },', '    async load(id) {', "      const raw = await store.get('msg:' + id);", '      if (raw == null) return null;', "      try { const rec = JSON.parse(raw); if (rec && typeof rec === 'object' && 'b' in rec) return rec; } catch {}", '      return { b: raw, h: null };', '    },', '    async save(id, record) {', "      const rec = { b: record ? record.b : null, h: record && record.h ? String(record.h) : null };", "      await store.set('msg:' + id, JSON.stringify(rec), CONFIG.ttlMs);", '    },', '    async del(id) {', "      await store.del('msg:' + id);", '    },', '    async has(id) {', "      return (await store.get('msg:' + id)) != null;", '    },', '    async seen(id) {', "      return await store.exists('gone:' + id);", '    },', '    async takeIf(id, record) {', '      const expected = JSON.stringify(record);', "      return await store.takeIf('msg:' + id, 'gone:' + id, CONFIG.goneTtlMs, expected);", '    },', '    new() { return randomUUID(); },', '    async scan() {', "      const items = await store.scan('msg:');", '      return items.map((item) => {', "        const id = item.key.slice('msg:'.length);", '        let body = item.value;', "        try { const rec = JSON.parse(item.value); if (rec && typeof rec === 'object' && 'b' in rec) body = rec.b; } catch (error) {}", '        return { id, b: body };', '      });', '    },');
+    '    async get(id) {', "      const raw = await store.get('msg:' + id);", '      if (raw == null) return null;', "      try { const rec = JSON.parse(raw); if (rec && typeof rec === 'object' && 'b' in rec) return rec.b === undefined ? null : rec.b; } catch {}", '      return raw;', '    },', '    async set(id, value) {', "      await store.set('msg:' + id, JSON.stringify({ b: value === undefined ? null : value, h: null }), CONFIG.ttlMs);", '    },', '    async load(id) {', "      const raw = await store.get('msg:' + id);", '      if (raw == null) return null;', "      try { const rec = JSON.parse(raw); if (rec && typeof rec === 'object' && 'b' in rec) return rec; } catch {}", '      return { b: raw, h: null };', '    },', '    async save(id, record) {', "      const rec = { b: record ? record.b : null, h: record && record.h ? String(record.h) : null };", "      await store.set('msg:' + id, JSON.stringify(rec), CONFIG.ttlMs);", '    },', 
+    // B174: a counter is not a record: it is one integer at the raw key,
+    // the same one io.KV.Incr (Go) and io.counter (Python) move, so a
+    // polyglot module numbers one resource instead of two namespaces.
+    '    async counter(id, by = 1) {', "      return await store.incrby(String(id), Number(by) || 0);", '    },', '    async del(id) {', "      await store.del('msg:' + id);", '    },', '    async has(id) {', "      return (await store.get('msg:' + id)) != null;", '    },', '    async seen(id) {', "      return await store.exists('gone:' + id);", '    },', '    async takeIf(id, record) {', '      const expected = JSON.stringify(record);', "      return await store.takeIf('msg:' + id, 'gone:' + id, CONFIG.goneTtlMs, expected);", '    },', '    new() { return randomUUID(); },', '    async scan() {', "      const items = await store.scan('msg:');", '      return items.map((item) => {', "        const id = item.key.slice('msg:'.length);", '        let body = item.value;', "        try { const rec = JSON.parse(item.value); if (rec && typeof rec === 'object' && 'b' in rec) body = rec.b; } catch (error) {}", '        return { id, b: body };', '      });', '    },');
     // kv entity methods read through meta.prefix and scan that prefix; a sql
     // build has typed tables and its own methods (sqlEntityIoLines below), so
     // emitting both put dead, never-reached methods into every sql bundle.
@@ -3240,7 +3380,7 @@ function implHandlers(svc, impl, guarded, externals, mod, plugins, implLib) {
     }
     parts.push('const AUTHZ = ' + JSON.stringify(authzTable, null, 2) + ';', '', 'const OUTBOX_OPS = new Set(' + JSON.stringify([...outboxOps(svc)]) + ');', 'const STORE_GATE = createTxGate();', '', 'async function authorize(spec, io, input) {', '  if (!spec || (!spec.auth && spec.roles.length === 0 && !spec.owner)) return null;', '  const actor = await io.actor();', "  if (!actor) return 'Unauthorized';", '  if (spec.roles.length > 0 && !(actor.roles || []).some((role) => spec.roles.includes(role))) return ' + "'Forbidden';", '  if (spec.owner) {', '    const rec = await io.load(input[spec.owner]);', '    if (!rec || !rec.b) return ' + "'NotFound';", '    if (!actor.admin && rec.b.owner !== actor.id) return ' + "'Forbidden';", '  }', '  return null;', '}', '');
     parts.push(TX_GATE_SOURCE);
-    parts.push('async function readInput(req, params, names) {', "  const url = new URL(req.url || '/', 'http://localhost');", '  const input = {};', '  const fromUrl = new Set();', '  const fromBody = new Set();', '  for (const name of names) {', '    if (params && Object.prototype.hasOwnProperty.call(params, name)) { input[name] = params[name]; fromUrl.add(name); continue; }', '    const fromQuery = url.searchParams.get(name);', '    if (fromQuery !== null) { input[name] = fromQuery; fromUrl.add(name); }', '  }', '  const missing = names.filter((name) => !Object.hasOwn(input, name));', "  if (missing.length > 0 && (req.method || 'GET') !== 'GET') {", '    let raw;', "    try { raw = await readBody(req, CONFIG.maxBody + 4096); } catch { return { error: 'Invalid' }; }", "    const type = String(req.headers['content-type'] || '');", "    if (type.includes('application/json')) {", '      let parsed;', "      try { parsed = JSON.parse(raw || '{}'); } catch { return { error: 'Invalid' }; }", '      for (const name of missing) { fromBody.add(name); input[name] = parsed && Object.hasOwn(parsed, name) ? parsed[name] : null; }', '    } else if (missing.length === 1) {', '      fromBody.add(missing[0]);', '      input[missing[0]] = raw;', '    } else {', "      return { error: 'Invalid' };", '    }', '  }', '  for (const name of names) if (!Object.hasOwn(input, name)) input[name] = null;', '  return { input, fromUrl, fromBody };', '}', '', 
+    parts.push("const BODYLESS_METHODS = new Set(['GET', 'HEAD', 'DELETE']);", '', 'async function readInput(req, params, names, required, strict, defaults) {', "  const url = new URL(req.url || '/', 'http://localhost');", '  const input = {};', '  const fromUrl = new Set();', '  const fromBody = new Set();', '  for (const name of names) {', '    if (params && Object.prototype.hasOwnProperty.call(params, name)) { input[name] = params[name]; fromUrl.add(name); continue; }', '    const fromQuery = url.searchParams.get(name);', '    if (fromQuery !== null) { input[name] = fromQuery; fromUrl.add(name); }', '  }', '  const missing = names.filter((name) => !Object.hasOwn(input, name));', '  // GET, HEAD and DELETE carry their parameters in the URL (the client and', '  // the other two runtimes do the same); only a write reads a body. HEAD was', '  // missing here, so it read an empty body as the one missing parameter and', '  // answered 200 with the empty string where GET answered 400 (B167).', "  if (missing.length > 0 && !BODYLESS_METHODS.has((req.method || 'GET').toUpperCase())) {", '    let raw;', "    try { raw = await readBody(req, CONFIG.maxBody + 4096); } catch { return { error: 'Invalid' }; }", "    if (isJsonBody(req)) {", '      let parsed;', "      try { parsed = JSON.parse(raw || '{}'); } catch { return { error: 'Invalid' }; }", '      // A body with named parameters is a JSON object. The python and go', '      // runtimes already refuse an array or a scalar; node read it as no', '      // parameter at all and answered 201 with nulls, so one contract had', '      // two answers. Null is not an object either.', "      if (parsed === null || typeof parsed !== 'object' || Array.isArray(parsed)) return { error: 'Invalid' };", '      // Only a present key is a value: an absent required parameter must', '      // stay absent so the required check below can name it (B167).', '      for (const name of missing) if (Object.hasOwn(parsed, name)) { fromBody.add(name); input[name] = parsed[name]; }', '    } else if (missing.length === 1 && raw !== \'\') {', '      fromBody.add(missing[0]);', '      input[missing[0]] = raw;', '    } else if (raw !== \'\') {', "      return { error: 'Invalid' };", '    }', '  }', '  // A required parameter absent from the path, the query and the body is the', '  // caller mistake the contract names, not a null the body has to guess at.', "    for (const name of required) if (!Object.hasOwn(input, name)) return { error: 'Invalid', message: 'missing parameter ' + name };", '  // A non-? parameter does not admit null even when the caller writes one:', '  // the contract promised a value, and the body (and the store) used to get', '  // null. A ? parameter keeps null as its absent value (B171).', "  for (const name of strict) if (Object.hasOwn(input, name) && input[name] === null) return { error: 'Invalid', message: 'parameter ' + name + ' must not be null' };", '  // A declared default fills only an omitted parameter: an explicit value', '  // (including an explicit null, refused just above) wins and is judged as itself.', '  for (const name of Object.keys(defaults)) if (!Object.hasOwn(input, name)) input[name] = defaults[name];', '  for (const name of names) if (!Object.hasOwn(input, name)) input[name] = null;', '  return { input, fromUrl, fromBody };', '}', '', 
     // A string result is a one-time-message reference only where the contract
     // says so: an op that declares Gone promises the value expires and a
     // second read is an error. Any other `-> string` answers the declared
@@ -3257,7 +3397,14 @@ function implHandlers(svc, impl, guarded, externals, mod, plugins, implLib) {
         .map((op) => ({ op, file: op.clauses.find((clause) => clause.kind === 'file') }))
         .filter((item) => item.file)
         .map((item) => '[' + JSON.stringify(item.op.name) + ', { type: ' + JSON.stringify(item.file.contentType) + ', name: ' + JSON.stringify(item.file.filename) + ' }]')
-        .join(', ') + ']);', 'async function callImpl(req, res, params, implFn, names, statuses, opName) {', '  const read = await readInput(req, params, names);', '  if (read.error) return sendError(res, read.error);', '  const input = read.input;', '  const coerced = coerceUrl(opName, input, read.fromUrl);', '  if (coerced) return send(res, 400, JSON.stringify({ error: \'Invalid\', message: coerced }));', '  const invalid = validateInput(opName, input, read.fromBody);', '  if (invalid) return send(res, 400, JSON.stringify({ error: \'Invalid\', message: invalid }));', '  const io = makeIo(req);', '  const denied = await authorize(AUTHZ[opName], io, input);', '  if (denied) return sendError(res, denied);', '  const tx = OUTBOX_OPS.has(opName);', '  let out;', '  try {', '    if (tx) {', "      // One connection serves the whole service, so a transaction is the", "      // store's exclusive state: every other request waits, and a second", "      // BEGIN can never land inside the first (that lost the winner's row).", '      out = await STORE_GATE.hold(async () => {', '        await store.begin();', '        try {', '          const body = await implFn(input, io);', '          await store.commit();', '          return body;', '        } catch (error) {', '          await store.rollback();', '          throw error;', '        }', '      });', '    } else {', '      out = await STORE_GATE.share(() => implFn(input, io));', '    }', '  } catch (error) {', '    // The adapter raises named errors (Conflict from a unique index,', '    // Invalid from a missing key); they travel as the declared error.', '    if (error && error.error) return sendError(res, String(error.error), error.fields || error);', '    console.error(error);', "    return sendError(res, 'Internal');", '  }', '  if (out && out.error) return sendError(res, out.error, out);', "  if (!out) return sendError(res, 'Internal');", '  const result = out.result;', '  let status = statuses[0].code;', '  const chosen = out.status;', '  if (chosen !== undefined && chosen !== null && chosen !== \"\") {', '    const hit = statuses.find((item) => item.name === chosen);', '    if (!hit) {', '      const declared = statuses.map((item) => (item.name ? item.name + \" \" : \"\") + item.code).join(\", \");', '      return send(res, 500, JSON.stringify({ error: \"Internal\", message: \"operation \" + opName + \" answered outcome \" + JSON.stringify(chosen) + \", but the contract declares \" + declared }), \"application/json\");', '    }', '    status = hit.code;', '  }', 
+        .join(', ') + ']);', 'async function callImpl(req, res, params, implFn, names, statuses, opName) {', '  const read = await readInput(req, params, names, REQUIRED[opName] || [], STRICT[opName] || [], DEFAULTS[opName] || {});', '  if (read.error) return sendError(res, read.error, read);', '  const input = read.input;', '  const coerced = coerceUrl(opName, input, read.fromUrl);', '  if (coerced) return send(res, 400, JSON.stringify({ error: \'Invalid\', message: coerced }));', '  const invalid = validateInput(opName, input, read.fromBody);', '  if (invalid) return send(res, 400, JSON.stringify({ error: \'Invalid\', message: invalid }));', '  const io = makeIo(req);', '  const denied = await authorize(AUTHZ[opName], io, input);', '  if (denied) return sendError(res, denied);', '  const tx = OUTBOX_OPS.has(opName);', '  let out;', '  try {', '    if (tx) {', "      // One connection serves the whole service, so a transaction is the", "      // store's exclusive state: every other request waits, and a second", "      // BEGIN can never land inside the first (that lost the winner's row).", '      out = await STORE_GATE.hold(async () => {', '        await store.begin();', '        try {', '          const body = await implFn(input, io);', '          await store.commit();', '          return body;', '        } catch (error) {', '          await store.rollback();', '          throw error;', '        }', '      });', '    } else {', '      out = await STORE_GATE.share(() => implFn(input, io));', '    }', '  } catch (error) {', '    // The adapter raises named errors (Conflict from a unique index,', '    // Invalid from a missing key); they travel as the declared error.', '    if (error && error.error) return sendError(res, String(error.error), error.fields || error);', '    console.error(error);', '    __SENTRY_CAPTURE_IMPL__', "    return sendError(res, 'Internal');", '  }', '  if (out && out.error) return sendError(res, out.error, out);', "  if (!out) return sendError(res, 'Internal');", 
+    // B170: the outcome marker belongs to the envelope -- the object that also
+    // carries the result. A body may instead return the record itself (Go
+    // writes it as is), and that record may have a domain field called status
+    // ('registered', 'rejected'); reading it as the answer turned a correct 201
+    // into 500 'answered outcome rejected'. A bare object is the result, and a
+    // record that carries both result and a spread status keeps the marker.
+    '  const envelope = Object.hasOwn(out, "result");', '  const result = envelope ? out.result : out;', '  let status = statuses[0].code;', '  const chosen = envelope ? out.status : undefined;', '  if (chosen !== undefined && chosen !== null && chosen !== \"\") {', '    const hit = statuses.find((item) => item.name === chosen);', '    if (!hit) {', '      const declared = statuses.map((item) => (item.name ? item.name + \" \" : \"\") + item.code).join(\", \");', '      return send(res, 500, JSON.stringify({ error: \"Internal\", message: \"operation \" + opName + \" answered outcome \" + JSON.stringify(chosen) + \", but the contract declares \" + declared }), \"application/json\");', '    }', '    status = hit.code;', '  }', 
     // A file answer is the bytes with the contract's headers (B92.2); a plain
     // byte result keeps the octet-stream fallback (B92.1).
     '  const file = FILE_OPS.get(opName);', '  if (file) return sendFile(res, status, result, file.type, file.name);', 
@@ -3359,7 +3506,13 @@ async function remoteCall(service, op, input, options) {
   const raw = await response.text();
   let data = null;
   try { data = raw ? JSON.parse(raw) : null; } catch (error) { data = raw; }
-  if (!response.ok) throw new Error('remote: ' + service + '.' + op + ' failed: ' + response.status + ' ' + raw.slice(0, 200));
+  // B173: a rejection with a JSON body is an answer, not a transport failure —
+  // 400/409 carry a domain error the caller declares and maps. Only a network
+  // error, a timeout, or an answer whose body is not JSON has no body to hand
+  // over, so only those throw.
+  if (!response.ok && (data === null || typeof data !== 'object')) {
+    throw new Error('remote: ' + service + '.' + op + ' failed: ' + response.status + ' ' + raw.slice(0, 200));
+  }
   return { status: response.status, body: data };
 }
 `;
@@ -3752,4 +3905,26 @@ function errorInfo(name) {
         Unavailable: { status: 503, message: 'temporarily unavailable' },
     };
     return table[name] ?? { status: 500, message: name };
+}
+// A body is concatenated into this module's top-level scope, so a name the
+// template already binds (METRICS, io, handleRecord) is a SyntaxError that
+// only the container sees (B140). The list is read from the template itself:
+// a hand-kept copy of runtime names would drift the first time a helper is
+// renamed, and the drift would be silent.
+export function runtimeTopLevelNames() {
+    const names = new Set(topLevelDeclarations(SERVICE_TEMPLATE));
+    for (const line of SERVICE_TEMPLATE.split('\n')) {
+        const named = /^import\s+([A-Za-z_$][A-Za-z0-9_$]*)\s+from\s/.exec(line);
+        if (named)
+            names.add(named[1]);
+        const braces = /^import\s+\{([^}]*)\}\s+from\s/.exec(line);
+        if (braces) {
+            for (const part of braces[1].split(',')) {
+                const alias = part.trim().split(/\s+as\s+/).pop()?.trim();
+                if (alias)
+                    names.add(alias);
+            }
+        }
+    }
+    return [...names].sort();
 }

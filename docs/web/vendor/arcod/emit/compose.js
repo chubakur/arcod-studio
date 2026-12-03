@@ -1,7 +1,7 @@
-import { kebab } from '../plan.js?v=7d276bcb';
-import { providerFor, providerImplements } from '../providers.js?v=7d276bcb';
-import { storageKind } from '../capabilities.js?v=7d276bcb';
-import { loadRegistry } from '../registry.js?v=7d276bcb';
+import { kebab } from '../plan.js?v=7f8cb81d';
+import { providerFor, providerImplements } from '../providers.js?v=7f8cb81d';
+import { storageKind } from '../capabilities.js?v=7f8cb81d';
+import { loadRegistry } from '../registry.js?v=7f8cb81d';
 export function serviceDockerfile() {
     return [
         'FROM node:24-alpine',

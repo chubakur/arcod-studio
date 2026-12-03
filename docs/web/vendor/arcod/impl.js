@@ -1,9 +1,9 @@
-import { createHash } from './shim/crypto.js?v=7d276bcb';
-import { mkdir, readFile, writeFile } from './shim/fs-promises.js?v=7d276bcb';
-import { existsSync } from './shim/fs.js?v=7d276bcb';
-import { dirname, join } from './shim/path.js?v=7d276bcb';
-import { spawnSync } from './shim/child_process.js?v=7d276bcb';
-import { buildPrompts, estimateTokens } from './prompts.js?v=7d276bcb';
+import { createHash } from './shim/crypto.js?v=7f8cb81d';
+import { mkdir, readFile, writeFile } from './shim/fs-promises.js?v=7f8cb81d';
+import { existsSync } from './shim/fs.js?v=7f8cb81d';
+import { dirname, join } from './shim/path.js?v=7f8cb81d';
+import { spawnSync } from './shim/child_process.js?v=7f8cb81d';
+import { buildPrompts, estimateTokens } from './prompts.js?v=7f8cb81d';
 export const DEFAULT_IMPL = {
     endpoint: 'http://localhost:11434',
     model: 'qwen2.5-coder:7b',
@@ -570,13 +570,41 @@ function skipQuoted(text, start, quote) {
 // renamed to impl<Op> by the emitter -- so that is the name that actually lands
 // in the module. A collision is reported with both files, because a lone name
 // does not tell the author where the other copy is.
+// A body key is its path from impl/ without the extension: `totals` for a
+// flat body and `Api/totals` for one filed under its service (B147). The
+// operation a body implements is the last segment; the folder names the
+// service, so two services may each own an operation with the same name.
+export function implBodyName(key) {
+    const at = key.lastIndexOf('/');
+    return at < 0 ? key : key.slice(at + 1);
+}
+export function implBodyPath(key, ext = '.mjs') {
+    return 'impl/' + key + ext;
+}
+// The key a body for one service/operation answers to: the service folder
+// first, then the flat impl/<op> a one-service module has always used.
+export function implBodyKeyFor(impl, service, op) {
+    if (!impl)
+        return null;
+    if (service) {
+        const key = service + '/' + op;
+        if (Object.hasOwn(impl, key))
+            return key;
+    }
+    return Object.hasOwn(impl, op) ? op : null;
+}
+export function implBodyFor(impl, service, op) {
+    const key = implBodyKeyFor(impl, service, op);
+    return key === null ? undefined : impl[key];
+}
 export function implCollisions(impl) {
     const declared = new Map();
     const out = [];
-    for (const op of Object.keys(impl).sort()) {
-        const file = 'impl/' + op + '.mjs';
+    for (const key of Object.keys(impl).sort()) {
+        const op = implBodyName(key);
+        const file = implBodyPath(key);
         const inFile = new Set();
-        for (const site of topLevelDeclarationSites(impl[op])) {
+        for (const site of topLevelDeclarationSites(impl[key])) {
             const effective = site.name === op ? 'impl' + op.charAt(0).toUpperCase() + op.slice(1) : site.name;
             if (inFile.has(effective))
                 continue;
@@ -661,11 +689,12 @@ function valueDeclaredAt(source, op) {
 }
 export function implSignatureProblems(impl) {
     const out = [];
-    for (const op of Object.keys(impl).sort()) {
-        const file = 'impl/' + op + '.mjs';
-        const header = functionHeader(impl[op]);
+    for (const key of Object.keys(impl).sort()) {
+        const op = implBodyName(key);
+        const file = implBodyPath(key);
+        const header = functionHeader(impl[key]);
         if (!header) {
-            const at = valueDeclaredAt(impl[op], op);
+            const at = valueDeclaredAt(impl[key], op);
             if (at !== null) {
                 out.push({
                     op, file, line: at,
